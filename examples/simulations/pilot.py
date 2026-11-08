@@ -86,9 +86,11 @@ same, so the two sets of results pair replicate by replicate.
 
 Each (block, dgp, n, rep, method) is one task and writes one JSON file,
 plus one .npz of its predictions on the estimation sample, so a rerun fills
-only the gaps. Results go to $RIESZ_SIM_OUT/final_split
-(default: results/final_split); set RIESZ_SIM_RUN=pilot_cf5 to summarize the
-cross-fitting pilot, or =pilot_cv5 for the earlier split pilot.
+only the gaps. Results go to $RIESZ_SIM_OUT/split_p15
+(default: results/split_p15), the 15-covariate DGPs of 2026-11-07; set
+RIESZ_SIM_RUN=final_split to summarize the 5-covariate final run (dgp.py
+before that date), =pilot_cf5 for the cross-fitting pilot, or =pilot_cv5 for
+the earlier split pilot.
 
 Usage:
   python pilot.py run --blocks ate tsm shift --reps 0:20 --jobs 9
@@ -119,9 +121,9 @@ import dgp as D
 
 HERE = Path(__file__).resolve().parent
 # Set RIESZ_SIM_OUT to put results elsewhere, e.g. cluster scratch storage, and
-# RIESZ_SIM_RUN to summarize an earlier run (pilot_cf5, pilot_cv5). The default
-# is the current design's run, so its results never mix with another design's.
-OUT = Path(os.environ.get("RIESZ_SIM_OUT", HERE / "results")) / os.environ.get("RIESZ_SIM_RUN", "final_split")
+# RIESZ_SIM_RUN to summarize an earlier run (final_split, pilot_cf5, pilot_cv5). The
+# default is the current design's run, so its results never mix with another design's.
+OUT = Path(os.environ.get("RIESZ_SIM_OUT", HERE / "results")) / os.environ.get("RIESZ_SIM_RUN", "split_p15")
 BASE_SEED = 20261020
 SEED = 0
 N_TEST = 20_000
@@ -224,9 +226,17 @@ def _grid(**axes):
 #     in at most 2%); minimum leaf -> {2, 5, ..., 200}.
 #   * XGBoost's learning rate 1, the top, in 21-22% (propensity, ATT and TSM)
 #     is exempt: XGBoost caps it at 1. Depth 1 is a hard limit too.
+# Fifth move, 2026-11-07: rieszboost now tunes its learning rate, {0.05, 0.2},
+#   as the XGBoost plug-ins do (theirs kept picking the top of its grid). L2
+#   penalties 10^5 and 10^4 were chosen in 0% and 9% of final_split fits,
+#   dropped (10^3, now the top, was chosen in 25%: check it in the pilot).
+#   40 settings, but the 0.2 fits stop in about a quarter of the rounds, so the
+#   cost is below the old 30. Depth 8 -> 7 (8 was chosen in 4%; depth 1, a hard
+#   limit, in 13% of final_split fits and 26% in the ATE block of pilot_cf5, kept).
 GRIDS = {
     "xgb": _grid(max_depth=[1, 2, 3, 5, 8], learning_rate=[0.03, 0.1, 0.3, 1.0]),
-    "rieszboost": _grid(max_depth=[1, 2, 3, 5, 8], reg_lambda=[0.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0]),
+    "rieszboost": _grid(max_depth=[1, 2, 3, 5, 7], reg_lambda=[0.0, 10.0, 100.0, 1000.0],
+                        learning_rate=[0.05, 0.2]),
     "riesznet": _grid(learning_rate=[3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1]),
     "krrr": _grid(length_scale_mult=[0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]),
     "riesztree": _grid(max_leaf_nodes=[2, 3, 4, 6, 8, 12, 16, 24], min_samples_leaf=[2, 5, 20, 50, 100, 200]),
@@ -303,11 +313,11 @@ def _estimand(estimand, covs):
 # A Riesz learner is make(estimand, covs, n_train, train, **setting) -> unfitted estimator.
 
 def _rieszboost(loss):
-    def make(est, covs, train, max_depth, reg_lambda):
+    def make(est, covs, train, max_depth, reg_lambda, learning_rate):
         from rieszboost import RieszBooster
         from rieszreg import KLLoss, SquaredLoss
         return RieszBooster(estimand=est, loss=KLLoss() if loss == "kl" else SquaredLoss(),
-                            n_estimators=3000, learning_rate=0.05, max_depth=max_depth,
+                            n_estimators=3000, learning_rate=learning_rate, max_depth=max_depth,
                             reg_lambda=reg_lambda, subsample=0.8, early_stopping_rounds=50,
                             validation_fraction=VALID_FRAC, n_jobs=1, random_state=SEED)
     return make

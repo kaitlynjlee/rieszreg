@@ -126,6 +126,29 @@ five estimands.
   costs 4–5 times as much, which is why the final run splits.
 - **Replicates.** 500 in every cell, sized from the first 200 of the
   final run (see gap 6). Coverage has a Monte Carlo SE of about 0.010.
+- **Covariates: 15, 10 of them confounders (user's decision, 2026-11-07).**
+  The main results had 5 covariates, all confounders; the user wants at
+  least 10 confounders, plus a few covariates that are not confounders.
+  Now p = 15: X1–X10 are confounders, X11 and X12 enter only the outcome
+  (h(X) = 0.8 sin(πX11) + 1.2(X12² − 1/3), 17% of Var(μ)), and X13–X15 are
+  noise. Each 5-covariate function (the logits, the outcome's f and τ, the
+  shift's mean m) enters twice, in X1–X5 and in X6–X10, summed and divided
+  by √2 around its mean. The blocks are iid, so its mean and variance are
+  unchanged. On 10⁶ draws, sd(logit) is unchanged in every DGP and the
+  overlap ladder keeps its overlap (share with min(π, 1−π) < 0.05: 0.0, 0.0004,
+  0.095, 0.27 against 0.0, 0.0001, 0.096, 0.28), while every feature
+  has 1/√2 of its old amplitude over twice as many covariates, so the fits are harder at the
+  same n. ψ₀ is still 1 for the ATE and the TSM; the ATT, shift and LASE
+  truths moved slightly. Exceptions: `steps10` already used X1–X10 (p = 20);
+  `sparse50` stays p = 50 with 6 covariates in its logit; `tail_feature` and
+  `bulk_feature` keep their 2-covariate logit, because their point is where
+  the feature sits relative to π, which a second block would move;
+  `logistic` gained a −0.3 X5 term (coefficients' sum of squares unchanged)
+  and the shift mean a 0.4 X4X5 term (sd(m) 0.596 → 0.611), so all ten
+  covariates confound. The results restart in `results/split_p15`; the
+  5-covariate results stay in `results/final_split` (code at b743e3a).
+  Every claim needs re-checking on the new run, since the doubled DGPs are
+  harder to fit.
 - **DGPs.** All are in `dgp.py`.
   - **ATE, 8 core DGPs (main text, 500 replicates):**
     - the overlap ladder, `overlap_g05` to `overlap_g3`, for the boundary;

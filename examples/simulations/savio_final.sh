@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
-# Savio job array for the final run of pilot.py (results go to final_split,
-# not pilot_cf5): sample splitting, as in pilot_cv5. Every learner is tuned by
+# Savio job array for the final run of pilot.py: sample splitting, as in
+# pilot_cv5.
+#
+# 2026-11-07: the DGPs moved from 5 to 15 covariates (10 confounders, 2
+# outcome-only, 3 noise; dgp.py's docstring), so the run starts again in
+# split_p15 (RIESZ_SIM_RUN). The 5-covariate results stay in final_split (code
+# at b743e3a). Pilot first, on replicates 0-99 of the same run, then extend:
+#     mkdir -p logs && REPS=0:100 sbatch savio_final.sh
+#     RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim uv run python pilot.py summarize
+#     (check grid edges and which contrasts resolve, then)
+#     mkdir -p logs && REPS=100:500 N_SHARDS=40 sbatch --array=0-39%8 savio_final.sh
+# The cost notes below are for the 5-covariate run. Every learner is tuned by
 # 5-fold CV and fit on a training sample of n, and psi-hat is computed on an
 # independent estimation sample of n (see pilot.py's docstring). On the blocks
 # and DGPs of the paper (AIMS.md sections 1-3):
@@ -51,9 +61,9 @@
 # Submit (from examples/simulations, so logs/ exists before Slurm opens it):
 #   mkdir -p logs && sbatch savio_final.sh
 # Then, on a login node:
-#   RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=final_split uv run python pilot.py summarize
+#   RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=split_p15 uv run python pilot.py summarize
 #
-#SBATCH --job-name=riesz_final_split
+#SBATCH --job-name=riesz_split_p15
 #SBATCH --account=co_biostat
 #SBATCH --partition=savio3
 #SBATCH --qos=biostat_savio3_normal
@@ -62,17 +72,18 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --time=3:00:00
 #SBATCH --array=0-31%8
-#SBATCH --output=logs/final_split_%A_%a.log
+#SBATCH --output=logs/split_p15_%A_%a.log
 
 set -euo pipefail
 N_SHARDS=${N_SHARDS:-32}         # must match the --array range (0 to N_SHARDS - 1)
 REPS=${REPS:-0:200}
 SHARD="$SLURM_ARRAY_TASK_ID/$N_SHARDS"
-# The ATE and ATT run on ATE_DGPS; the TSM, shift and LASE run on all their DGPs.
-ATE_DGPS=${ATE_DGPS:-"overlap_g05 overlap_g1 overlap_g2 overlap_g3 logistic sparse50 interaction steps10"}
+# The ATE and ATT run on ATE_DGPS, by default all 13 (the 8 core DGPs and the
+# 5 appendix ones); the TSM, shift and LASE run on all their DGPs.
+ATE_DGPS=${ATE_DGPS:-"overlap_g05 overlap_g1 overlap_g2 overlap_g3 logistic sparse50 interaction steps10 tail_feature bulk_feature smooth step additive"}
 
 export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
-export RIESZ_SIM_RUN=final_split
+export RIESZ_SIM_RUN=${RIESZ_SIM_RUN:-split_p15}
 export UV_CACHE_DIR=${UV_CACHE_DIR:-/global/scratch/users/$USER/.uv-cache}
 export PYTHONUNBUFFERED=1
 
