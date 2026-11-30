@@ -86,11 +86,13 @@ same, so the two sets of results pair replicate by replicate.
 
 Each (block, dgp, n, rep, method) is one task and writes one JSON file,
 plus one .npz of its predictions on the estimation sample, so a rerun fills
-only the gaps. Results go to $RIESZ_SIM_OUT/split_p15
-(default: results/split_p15), the 15-covariate DGPs of 2026-11-07; set
-RIESZ_SIM_RUN=final_split to summarize the 5-covariate final run (dgp.py
-before that date), =pilot_cf5 for the cross-fitting pilot, or =pilot_cv5 for
-the earlier split pilot.
+only the gaps. Results go to $RIESZ_SIM_OUT/split_v3
+(default: results/split_v3), the DGPs of 2026-11-30 (dgp.OUTCOME_VERSION 3:
+no doubled logits, mu half linear). Every task of the run is new, since the
+logits changed as well as mu. Set RIESZ_SIM_RUN=split_p15 to summarize the
+first 15-covariate run (doubled logits, 2026-11-07), =final_split for the
+5-covariate final run (dgp.py before 2026-11-07), =pilot_cf5 for the
+cross-fitting pilot, or =pilot_cv5 for the earlier split pilot.
 
 Usage:
   python pilot.py run --blocks ate tsm shift --reps 0:20 --jobs 9
@@ -121,9 +123,9 @@ import dgp as D
 
 HERE = Path(__file__).resolve().parent
 # Set RIESZ_SIM_OUT to put results elsewhere, e.g. cluster scratch storage, and
-# RIESZ_SIM_RUN to summarize an earlier run (final_split, pilot_cf5, pilot_cv5). The
+# RIESZ_SIM_RUN to summarize an earlier run (split_p15, final_split, pilot_cf5, pilot_cv5). The
 # default is the current design's run, so its results never mix with another design's.
-OUT = Path(os.environ.get("RIESZ_SIM_OUT", HERE / "results")) / os.environ.get("RIESZ_SIM_RUN", "split_p15")
+OUT = Path(os.environ.get("RIESZ_SIM_OUT", HERE / "results")) / os.environ.get("RIESZ_SIM_RUN", "split_v3")
 BASE_SEED = 20261020
 SEED = 0
 N_TEST = 20_000
@@ -233,8 +235,25 @@ def _grid(**axes):
 #   40 settings, but the 0.2 fits stop in about a quarter of the rounds, so the
 #   cost is below the old 30. Depth 8 -> 7 (8 was chosen in 4%; depth 1, a hard
 #   limit, in 13% of final_split fits and 26% in the ATE block of pilot_cf5, kept).
+# Sixth move, 2026-11-30, with the half-linear mu (dgp.OUTCOME_VERSION 3):
+#   the outcome model's learning rate 0.03, the bottom, in 15-35% of fits (100
+#   replicates of the ATE outcome model on four DGPs; 1-7% under the old mu).
+#   The outcome model gets its own grid, "xgb_outcome", {0.01, ..., 1.0}; the
+#   propensity, classif_aug and plugin_classif keep "xgb", where 0.01 was
+#   never chosen (0 of 12 fits in a timing check). The edge may be a near-tie
+#   rather than a sign of a better setting below: in 6 outcome fits the best
+#   CV MSE at each rate from 0.01 to 0.3 differed by 1-2%, 0.01 won once (by
+#   0.4%, mu-hat RMSE 0.829 -> 0.826), and 1.0 was clearly worse. Check the
+#   stored scores in the pilot. The tuning fits' tree cap goes from 2000 to
+#   4000 (XGB_MAX_TREES): at 0.03 they stopped at up to about 860 trees, so
+#   0.01 needs up to about 2600 (the cap costs nothing where early stopping
+#   ends a fit first). The outcome task takes about 2.5 times as long; it was
+#   12% of split_p15's 464 core-hours for 100 replicates, so the same pilot
+#   costs about 550.
+XGB_MAX_TREES = 4000
 GRIDS = {
     "xgb": _grid(max_depth=[1, 2, 3, 5, 8], learning_rate=[0.03, 0.1, 0.3, 1.0]),
+    "xgb_outcome": _grid(max_depth=[1, 2, 3, 5, 8], learning_rate=[0.01, 0.03, 0.1, 0.3, 1.0]),
     "rieszboost": _grid(max_depth=[1, 2, 3, 5, 7], reg_lambda=[0.0, 10.0, 100.0, 1000.0],
                         learning_rate=[0.05, 0.2]),
     "riesznet": _grid(learning_rate=[3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1]),
@@ -434,19 +453,20 @@ def _clip_alpha(estimand, alpha, c):
     return tuple(np.clip(v, -cap, cap) for v in alpha)
 
 
-def _xgb_tuned(make, X, y, folds, score, tuned=None):
-    """Tune an XGBoost model by K-fold CV, early-stopping on the held-out fold;
-    fit on everything with the mean stopping iteration of the best setting.
+def _xgb_tuned(make, X, y, folds, score, tuned=None, grid="xgb"):
+    """Tune an XGBoost model by K-fold CV over GRIDS[grid], early-stopping on
+    the held-out fold; fit on everything with the mean stopping iteration of
+    the best setting.
     score(y_true, model, X_held) is higher-is-better. With tuned = (best,
     n_trees) from an earlier call, skip the tuning and only fit. Returns the
     model, the setting, every setting's CV score and tuned."""
     if tuned is None:
         def fit_score(s, k):
             f, h = folds != k, folds == k
-            m = make(n_estimators=2000, early_stopping_rounds=20, **s)
+            m = make(n_estimators=XGB_MAX_TREES, early_stopping_rounds=20, **s)
             m.fit(X[f], y[f], eval_set=[(X[h], y[h])], verbose=False)
             return score(y[h], m, X[h]), m.best_iteration + 1
-        best, scores, iters = _tune(GRIDS["xgb"], fit_score)
+        best, scores, iters = _tune(GRIDS[grid], fit_score)
         tuned = (best, int(round(np.mean(iters))))
     else:
         scores = None
@@ -588,7 +608,7 @@ def fit_classif_aug(method, estimand, train, folds, covs, tuned=None):
 
         def fit_score(s, k):
             f, h = f_unit != k, f_unit == k
-            m = make(n_estimators=2000, early_stopping_rounds=20, **s)
+            m = make(n_estimators=XGB_MAX_TREES, early_stopping_rounds=20, **s)
             m.fit(X[f], yk[f], sample_weight=w[f], eval_set=[(X[h], yk[h])],
                   sample_weight_eval_set=[w[h]], verbose=False)
             score = -log_loss(yk[h], m.predict_proba(X[h]), sample_weight=w[h], labels=np.arange(len(classes)))
@@ -630,7 +650,8 @@ def fit_outcome(estimand, train, folds, covs, tuned=None):
 
     def neg_mse(y, m, X):
         return -float(np.mean((np.asarray(y) - m.predict(X)) ** 2))
-    m, best, scores, tuned = _xgb_tuned(make, train[cols], train["Y"], folds, neg_mse, tuned)
+    m, best, scores, tuned = _xgb_tuned(make, train[cols], train["Y"], folds, neg_mse, tuned,
+                                        grid="xgb_outcome")
 
     def predict(df):
         Z = df[cols]
@@ -655,13 +676,21 @@ def task_path(block, dgp_name, n, rep, method):
 
 def _done(task):
     """A task is done when its result file exists. An outcome task from before
-    mu0 was stored (needed for the remainder and the semi-oracle) is redone."""
+    mu0 was stored (needed for the remainder and the semi-oracle), or fit to
+    another outcome than dgp.py's (its stored OUTCOME_VERSION or sigma differs;
+    tasks from before they were stored had version 1 and sigma 1), is redone.
+    Y is drawn after X and A, so the Riesz tasks do not depend on mu."""
     path = task_path(*task)
     if not path.exists():
         return False
     if task[4] == "outcome":
         npz = path.with_suffix(".npz")
-        return npz.exists() and "mu0" in np.load(npz).files
+        if not npz.exists():
+            return False
+        z = np.load(npz)
+        stored = (int(z["outcome_version"]) if "outcome_version" in z.files else 1,
+                  float(z["sigma"]) if "sigma" in z.files else 1.0)
+        return "mu0" in z.files and stored == (D.OUTCOME_VERSION, D.SIGMA)
     return True
 
 
@@ -680,10 +709,11 @@ def _outcome_task(estimand, dgp_name, train, folds, est, covs):
     X, a = est[covs].to_numpy(), est["A"].to_numpy()
     mu0, m0 = D._mu(a, X), D.m_mu0(estimand, a, X)
     arrays = {"y": est["Y"].to_numpy(), "mu": mu, "m_mu": m_mu, "alpha0": g.true_alpha(estimand, a, X),
-              "mu0": mu0, "m_mu0": m0, "w": D.denominator(estimand, a)}
+              "mu0": mu0, "m_mu0": m0, "w": D.denominator(estimand, a),
+              "sigma": np.array(g.sigma), "outcome_version": np.array(D.OUTCOME_VERSION)}
     fields = {"rows": [], "rmse_mu": float(np.sqrt(np.mean((mu - mu0) ** 2))),
               "rmse_m_mu": float(np.sqrt(np.mean((m_mu - m0) ** 2))), "best": best, "n_trees": tuned[1],
-              "grid": GRIDS["xgb"], "scores": scores}
+              "grid": GRIDS["xgb_outcome"], "scores": scores}
     return fields, arrays
 
 

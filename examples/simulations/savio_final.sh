@@ -3,9 +3,15 @@
 # pilot_cv5.
 #
 # 2026-11-07: the DGPs moved from 5 to 15 covariates (10 confounders, 2
-# outcome-only, 3 noise; dgp.py's docstring), so the run starts again in
-# split_p15 (RIESZ_SIM_RUN). The 5-covariate results stay in final_split (code
-# at b743e3a). Pilot first, on replicates 0-99 of the same run, then extend:
+# outcome-only, 3 noise; dgp.py's docstring), in split_p15. The 5-covariate
+# results stay in final_split (code at b743e3a).
+# 2026-11-30: the logits no longer double a 5-covariate function into X6..X10,
+# and mu is about half linear (dgp.OUTCOME_VERSION 3), so every task changes
+# and the run starts again in split_v3 (RIESZ_SIM_RUN). split_p15 keeps the
+# doubled DGPs. split_p15's 100-replicate pilot took 464 core-hours; with
+# the outcome model's wider learning-rate grid (pilot.py, sixth grid move)
+# the same pilot should take about 550. Pilot first, on replicates 0-99 of the same
+# run, then extend:
 #     mkdir -p logs && REPS=0:100 sbatch savio_final.sh
 #     RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim uv run python pilot.py summarize
 #     (check grid edges and which contrasts resolve, then)
@@ -61,9 +67,9 @@
 # Submit (from examples/simulations, so logs/ exists before Slurm opens it):
 #   mkdir -p logs && sbatch savio_final.sh
 # Then, on a login node:
-#   RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=split_p15 uv run python pilot.py summarize
+#   RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=split_v3 uv run python pilot.py summarize
 #
-#SBATCH --job-name=riesz_split_p15
+#SBATCH --job-name=riesz_split_v3
 #SBATCH --account=co_biostat
 #SBATCH --partition=savio3
 #SBATCH --qos=biostat_savio3_normal
@@ -72,7 +78,7 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --time=3:00:00
 #SBATCH --array=0-31%8
-#SBATCH --output=logs/split_p15_%A_%a.log
+#SBATCH --output=logs/split_v3_%A_%a.log
 
 set -euo pipefail
 N_SHARDS=${N_SHARDS:-32}         # must match the --array range (0 to N_SHARDS - 1)
@@ -83,7 +89,7 @@ SHARD="$SLURM_ARRAY_TASK_ID/$N_SHARDS"
 ATE_DGPS=${ATE_DGPS:-"overlap_g05 overlap_g1 overlap_g2 overlap_g3 logistic sparse50 interaction steps10 tail_feature bulk_feature smooth step additive"}
 
 export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
-export RIESZ_SIM_RUN=${RIESZ_SIM_RUN:-split_p15}
+export RIESZ_SIM_RUN=${RIESZ_SIM_RUN:-split_v3}
 export UV_CACHE_DIR=${UV_CACHE_DIR:-/global/scratch/users/$USER/.uv-cache}
 export PYTHONUNBUFFERED=1
 

@@ -3,50 +3,60 @@ diagnostics that check each DGP does what AIMS.md says it should.
 
 Every binary DGP draws X ~ Unif(-1, 1)^p (p = P = 15 unless named otherwise)
 and A ~ Bernoulli(expit(rho(X))). Only rho changes between them; every DGP,
-binary or continuous, shares the outcome mu (see _mu), which is hard to fit
-everywhere so that the one-step estimator depends on the quality of alpha-hat.
-The first outcome, _mu_easy, was mostly linear, and with it every method's
-one-step estimate looked alike.
+binary or continuous, shares the outcome mu (see _mu). About half of Var(mu)
+is linear in (A, X) (linear R^2 0.51 in overlap_g1), and the rest is hard to
+fit, so that the one-step estimator depends on the quality of alpha-hat. The
+first outcome, _mu_easy, was 87% linear, and with it every method's one-step
+estimate looked alike; the 2026-11 outcome, 24% linear, was fit so poorly at
+n = 1000 that every estimator, the propensity plug-in included, undercovered.
 
 The covariates have three roles (changed on 2026-11-07 from p = 5, where all
 five were confounders):
     X1..X10   confounders: they enter rho and mu
     X11, X12  outcome only: they enter mu's baseline, not rho
     X13..X15  noise: they enter nothing
-Every 5-covariate function g below (written in X1..X5) enters twice, once in
-X1..X5 and once in X6..X10:
-    g10(X) = c + [g(X1..X5) - c + g(X6..X10) - c] / sqrt(2),   c = E g
-The two blocks are iid, so g10 has g's mean and variance: the overlap and the
-outcome's spread stay where they were calibrated with p = 5, while each
-feature has 1/sqrt(2) of its amplitude, spread over twice as many covariates.
-Below, rho is written as its 5-covariate g; the DGP uses g10.
+Each logit below is the 5-covariate logit of the earlier study, g5 in X1..X5,
+plus five weaker terms in X6..X10 of the same kind (linear for logistic,
+univariate shapes for additive, products for interaction, and so on):
+    rho(X) = c [g5(X) + e(X)],
+with c chosen so that sd(rho) equals sd(g5), the value the overlap was
+calibrated at with p = 5 (c = 0.81 to 0.90; X1..X5 keep 64-80% of Var(rho)).
+X6..X10 are thus weaker confounders than X1..X5. (From 2026-11-07 to
+2026-11-30 the ten covariates instead entered as two copies of g5, one in
+X1..X5 and one in X6..X10, each at 1/sqrt(2) of its amplitude.)
 
-    base(X) = 0.9 X1 - 0.9 X2 + 1.2 (X3^2 - 1/3) + X4 X5      (five_confounders)
+    base(X) = 0.9 X1 - 0.9 X2 + 1.2 (X3^2 - 1/3) + X4 X5
+              + 0.6 X6 + 0.7 (X7^2 - 1/3) + 0.8 (X8^2 - 1/3) + 0.6 X9 + 0.6 (|X10| - 1/2)
 
 Claim 1, Riesz regression vs the propensity plug-in:
-    overlap_g{05,1,2,3}  rho = gamma base(X), gamma in {0.5, 1, 2, 3}
+    overlap_g{05,1,2,3}  rho = gamma 0.823 base(X), gamma in {0.5, 1, 2, 3}
     tail_feature         rho = 3 X1 + 1.5 sin(4 pi X2) 1{X1 < -0.6}
     bulk_feature         rho = 3 X1 + 1.5 sin(4 pi X2) 1{|X1| < 0.2}
-    logistic             rho = 0.8 X1 - 0.8 X2 + 0.6 X3 + 0.4 X4 - 0.3 X5, linear
-(logistic's X5 term is new with p = 15; the coefficients' sum of squares,
-1.89, is the old one's, so sd(rho) is unchanged.)
+    logistic             rho = 0.882 (0.8 X1 - 0.8 X2 + 0.6 X3 + 0.4 X4 - 0.3 X5
+                                      + 0.4 X6 - 0.4 X7 + 0.3 X8 + 0.3 X9 - 0.2 X10)
 The tail and bulk features have the same amplitude and cover the same 20% of
 the X1 range. The tail one sits where pi is small (pi from 0.05 to 0.14 on
 the smooth part), so where alpha is large; the bulk one sits where pi is
-near 0.5.
+near 0.5. They have 2 confounders: a term in X3..X10 would move pi under
+the feature, and where the feature sits relative to pi is their point.
 
 Claim 2, learners:
-    smooth       rho = 1.3 sin(pi X1) + cos(pi X2) + 0.8 X3
-    step         rho = 1.6 1{X1 > 0} - 1.6 1{X2 > 0.4} + 1.2 1{X3 > -0.3} - 0.6
-    sparse50     p = 50, rho = 1.2 X1 - 1.2 X2 + 1.5 (X3^2 - 1/3)
-    additive     rho = sin(pi X1) + 1.5 (X2^2 - 1/3) - |X3| + 1/2 + 0.8 X4 - 0.6 X5
-    interaction  rho = 2.5 X1 X2 X3 + 1.5 X4 X5
+    smooth       rho = 0.843 [1.3 sin(pi X1) + cos(pi X2) + 0.8 X3 + 0.6 tanh(2 X4)
+                       - 0.5 cos(pi X5) + 0.5 sin(pi X6) + 0.4 X7 - 0.4 X8
+                       + 0.3 sin(pi X9) + 0.3 cos(pi X10)]
+    step         rho = 0.5 + 0.895 [1.6 1{X1 > 0} - 1.6 1{X2 > 0.4} + 1.2 1{X3 > -0.3} - 1.1
+                       + seven smaller centred steps in X4..X10 (_STEP_EXTRA)]
+    sparse50     p = 50, rho = 0.872 [1.2 X1 - 1.2 X2 + 1.5 (X3^2 - 1/3) + 0.5 X4 - 0.5 X5
+                       + 0.4 X6 - 0.4 X7 + 0.6 (X8^2 - 1/3) + 0.3 X9 - 0.3 X10]
+    additive     rho = 0.818 [sin(pi X1) + 1.5 (X2^2 - 1/3) - |X3| + 1/2 + 0.8 X4 - 0.6 X5
+                       + 0.6 cos(pi X6) + 0.5 tanh(3 X7) - 0.6 (1{X8 > 0} - 1/2)
+                       + 0.8 X9^3 + 0.5 (|X10| - 1/2)]
+    interaction  rho = 0.814 [2.5 X1 X2 X3 + 1.5 X4 X5 + 1.2 X6 X7 + 1.5 X8 X9 X10]
     steps10      p = 20, rho = 0.6 sum_j s_j (1{X_j > c_j} - P(X_j > c_j)), j = 1..10
 The weak-overlap row of claim 2 is overlap_g2 and overlap_g3. steps10 is
-meant for rieszboost (see _steps10); it already uses X1..X10 and is not
-doubled, and neither are tail and bulk (see _tail), which have 2 confounders.
-Logits that use only some of X1..X5 have fewer: smooth, step and sparse50 6 (the rest of X1..X10 are then outcome
-only). sparse50 and steps10 put noise in X13..X50 and X13..X20.
+meant for rieszboost (see _steps10); it already had ten distinct terms in
+X1..X10 and is unchanged. sparse50 and steps10 put noise in X13..X50 and
+X13..X20.
 
 The ATT and the local shift (LASE) use the same DGPs. The package fits the
 numerator of each, a partial estimand: E[A (mu(1, X) - mu(0, X))] for the
@@ -55,27 +65,31 @@ THRESHOLD. Dividing by E[A] or P(A < t) gives the estimand (see denominator).
 
 Hard representers, for the one-step estimator (see _hard_shared_1):
     hard_shared_{1,2}    rho = c f(X), f the outcome's baseline
-    hard_unshared_{1,2}  rho = c f(X3, X1, X4, X5, X2), the same law, not mu's features
-                         (with p = 15 both blocks are permuted the same way)
-with c = 0.78 or 1.56, matching sd(rho) of overlap_g1 and overlap_g2.
+    hard_unshared_{1,2}  rho = c f(X perm), the same law, not mu's nonlinear features
+                         (perm = X3, X1, X4, X5, X2, X8, X9, X10, X6, X7)
+with c matching sd(rho) of overlap_g1 and overlap_g2 (see _HARD_C).
     mix{33,67}_{1,2}     rho = c [w f(X) + sqrt(1 - w^2) f(X perm)] / k_w, w = 1/3, 2/3,
                          the rungs between unshared (w = 0) and shared (w = 1)
 
 Claim 3, losses (TSM at A = 1):
-    additive, additive_g2 (rho doubled), interaction.
+    additive, additive_g2 (rho times 2), interaction.
 
 Claim 1, continuous exposure, additive shift by delta = 0.5:
-    A = m(X) + s(X) eps,  m(X) = 0.8 X1 - 0.6 X2 + 0.5 (X3^2 - 1/3) + 0.4 X4 X5
-(m doubled like the logits; the X4 X5 term is new with p = 15, so that all
-ten are confounders. It raises sd(m) from 0.596 to 0.611. alpha0 depends on
-A - m(X) and s(X) only, so it changes the exposure's spread, not the
-representer.)
+    A = m(X) + s(X) eps,
+    m(X) = 0.845 [0.8 X1 - 0.6 X2 + 0.5 (X3^2 - 1/3) + 0.4 X4 X5
+                  + 0.4 X6 - 0.3 X7 + 0.3 sin(pi X8) + 0.3 (X9^2 - 1/3) + 0.2 X10]
+(sd(m) = 0.611, as before. alpha0 depends on A - m(X) and s(X) only, so m
+changes the exposure's spread, not the representer.)
     shift_gauss    s = 1,               eps ~ N(0, 1)
     shift_hetero   s = exp(0.6 X1),     eps ~ N(0, 1)
     shift_skew     s = 1,               eps ~ (Gamma(2, 1) - 2) / sqrt(2)
     shift_bimodal  s = 1,               eps ~ 0.9 S + 0.45 N(0, 1), S = +-1 w.p. 1/2
 Each eps has mean 0 and variance 1 (the bimodal one 1.01), so only the
 shape of the conditional density changes.
+
+Every DGP adds N(0, SIGMA^2) noise to mu. The noise is drawn after X and
+A, so SIGMA, like any change to mu, leaves X, A and every representer fit
+unchanged.
 """
 
 from __future__ import annotations
@@ -91,13 +105,11 @@ from scipy import stats
 DELTA = 0.5   # additive shift
 THRESHOLD = 0.0   # the LASE shifts only units with A < THRESHOLD (about half)
 P = 15            # X1..X10 confounders, X11, X12 outcome only, X13..X15 noise
-_SQRT2 = np.sqrt(2.0)
-
-
-def _doubled(g, X, center=0.0):
-    """g10 in the module docstring: the 5-covariate function g once in X1..X5
-    and once in X6..X10, with g's mean (center) and variance."""
-    return center + (g(X[:, :5]) - center + g(X[:, 5:10]) - center) / _SQRT2
+SIGMA = 1.0       # sd of the outcome noise
+# 1: tau doubled into X1..X10 (8ed980f); 2: tau in X1..X5; 3: no doubling,
+# mu half linear (2026-11-30). Version 3 also changed every logit, so its
+# results go to a new run (pilot.py), not only new outcome tasks.
+OUTCOME_VERSION = 3
 
 
 def expit(x):
@@ -126,7 +138,11 @@ def _tau5(X):
 
 
 def _tau(X):
-    return _doubled(_tau5, X, center=1.0)
+    """The effect, in X1..X5 only. When it was doubled into X1..X10, each of
+    its features had 1/sqrt(2) of its amplitude, and at n = 1000 the outcome
+    learner recovered about 5% of Var(tau). X6..X10 enter the baseline f and
+    the logits, so all ten still confound."""
+    return _tau5(X)
 
 
 def _f5(X):
@@ -134,33 +150,54 @@ def _f5(X):
     return np.sin(2 * np.pi * x1) + 1.2 * x2 * x3 + np.cos(np.pi * (x3 + x4)) + 0.8 * (x4 > 0) * x5
 
 
+def _f_extra(X):
+    """f's nonlinear terms in X6..X10. On each of these covariates, none has
+    the form of base's term on it (base has X6, X7^2, X8^2, X9, |X10|), so
+    the overlap ladder's logit and f stay nearly uncorrelated."""
+    x6, x7, x8, x9, x10 = X[:, 5:10].T
+    return 0.8 * (x6**2 - 1 / 3) + 0.6 * np.cos(np.pi * x7) - 0.6 * x8 + 0.8 * x9 * x10
+
+
+# The linear part of f, in X1..X10. It is nearly uncorrelated with the overlap
+# ladder's logit (corr 0.01), so it adds no confounding there: a linear term
+# that matched the logit's direction would line mu-hat's errors up with
+# alpha-hat's in the tails, as the "soft" outcome of 2026-11-30 did.
+_F_LIN = np.array([0.70, 0.56, -0.70, 0.56, 0.42, -0.56, 0.42, 0.0, 0.42, -0.42])
+_NONLIN = 0.75   # the nonlinear part's scale, chosen with _F_LIN to keep Var(mu)
+
+
 def _f(X):
     """The confounders' part of the outcome's baseline, f(X) in _mu. The
     hard_shared propensities reuse it, and the hard_unshared ones reuse it on
     permuted covariates."""
-    return _doubled(_f5, X)
+    return _NONLIN * (_f5(X) + _f_extra(X)) + X[:, :10] @ _F_LIN
 
 
 def _h(X):
-    """The outcome-only part of the baseline, in X11 and X12: mean 0, sd 0.67
-    (f's is 1.13)."""
-    return 0.8 * np.sin(np.pi * X[:, 10]) + 1.2 * (X[:, 11] ** 2 - 1 / 3)
+    """The outcome-only part of the baseline, in X11 and X12: mean 0."""
+    return _NONLIN * (0.8 * np.sin(np.pi * X[:, 10]) + 1.2 * (X[:, 11] ** 2 - 1 / 3)) + 0.56 * X[:, 10]
 
 
 def _mu(a, X):
-    """The outcome, hard to fit everywhere, for every DGP:
+    """The outcome, for every DGP:
 
         mu(a, X) = f(X) + h(X) + a tau(X) + 0.6 (sin(2a) - a sin 2)(1 + X1)
-        f(X)     = sin(2 pi X1) + 1.2 X2 X3 + cos(pi (X3 + X4)) + 0.8 1{X4 > 0} X5
+        f(X)     = 0.75 [sin(2 pi X1) + 1.2 X2 X3 + cos(pi (X3 + X4)) + 0.8 1{X4 > 0} X5
+                         + 0.8 (X6^2 - 1/3) + 0.6 cos(pi X7) - 0.6 X8 + 0.8 X9 X10]
+                   + 0.70 X1 + 0.56 X2 - 0.70 X3 + 0.56 X4 + 0.42 X5
+                   - 0.56 X6 + 0.42 X7 + 0.42 X9 - 0.42 X10
         tau(X)   = 1 + 0.8 sin(2 pi X1) + X1 X2 + 0.6 cos(pi (X2 + X5))
-        h(X)     = 0.8 sin(pi X11) + 1.2 (X12^2 - 1/3)
+        h(X)     = 0.75 [0.8 sin(pi X11) + 1.2 (X12^2 - 1/3)] + 0.56 X11
 
-    f and tau are doubled into X1..X10 (module docstring); h is in the two
-    outcome-only covariates. Two periods of a sine, products, a cosine of a sum
-    (an interaction no additive model holds) and a step, in both f and the
-    effect tau, all in the covariates that drive the propensity. The last term
-    is nonlinear in a and zero at a = 0 and a = 1, so it changes only the
-    continuous-exposure DGPs."""
+    tau is in X1..X5 (_tau), and h is in the two outcome-only covariates.
+    About half of Var(mu) is linear; the other half holds two periods of a
+    sine, products, a cosine of a sum (an interaction no additive model
+    holds) and a step, in both f and the effect tau, in the covariates that
+    drive the propensity. Making mu half linear (from 24%, at the same
+    Var(mu)) cut mu-hat's RMSE at n = 1000 from 1.04 to 0.88 and the
+    plug-in's bias/sd in interaction from 0.92 to 0.30 (100 replicates,
+    2026-11-30). The last term is nonlinear in a and zero at a = 0 and a = 1,
+    so it changes only the continuous-exposure DGPs."""
     return _f(X) + _h(X) + a * _tau(X) + 0.6 * (np.sin(2 * a) - a * np.sin(2.0)) * (1 + X[:, 0])
 
 
@@ -193,9 +230,10 @@ def true_psi(dgp_name: str, estimand: str) -> float:
     """The true estimand. For a binary treatment it is exact: every term of
     f, h and tau - 1 integrates to 0 over X ~ Unif(-1, 1) (sin(2 pi X1),
     sin(pi X11), X12^2 - 1/3, X1 X2, X2 X3, 1{X4 > 0} X5, and the cosine of a
-    sum, since E cos(pi U) = E sin(pi U) = 0), and doubling keeps the mean, so
-    the ATE = E tau = 1 and the TSM at A = 1 = E f + E h + E tau = 1. For the shift the term nonlinear in a depends on the law of A, so
-    psi0 is integrated by Monte Carlo over 4M draws (MC SE about 2e-4).
+    sum, since E cos(pi U) = E sin(pi U) = 0, and the linear terms), so
+    the ATE = E tau = 1 and the TSM at A = 1 = E f + E h + E tau = 1. For
+    the shift the term nonlinear in a depends on the law of A, so psi0 is
+    integrated by Monte Carlo over 4M draws (MC SE about 2e-4).
     The ATT, E[pi(X) tau(X)] / E[pi(X)], and the LASE, the ratio of
     m_mu0's mean to P(A < t), are integrated the same way."""
     if estimand in ("ATE", "TSM"):
@@ -238,7 +276,7 @@ class BinaryDGP:
     name: str
     p: int
     logit: Callable[[np.ndarray], np.ndarray]
-    sigma: float = 1.0
+    sigma: float = SIGMA
 
     @property
     def covariates(self) -> list[str]:
@@ -297,71 +335,76 @@ class BinaryDGP:
         }
 
 
-# The 5-covariate logits (suffix 5) are written in X1..X5; each DGP uses its
-# doubled version (_doubled). Every one has mean 0 except _step5, whose mean
-# is 0.8 - 0.48 + 0.78 - 0.6 = 0.5.
-def _base5(X):
-    x1, x2, x3, x4, x5 = X[:, :5].T
-    return 0.9 * x1 - 0.9 * x2 + 1.2 * (x3**2 - 1 / 3) + x4 * x5
+# The logits. Each is the 5-covariate logit of the earlier study, in X1..X5,
+# plus five weaker terms of the same kind in X6..X10, times a scale that
+# brings sd(logit) back to the 5-covariate logit's (module docstring). Every
+# one has mean 0 except _step, whose mean is 0.5. Module-level functions, so
+# a DGP pickles into worker processes.
+def _base(X):
+    x1, x2, x3, x4, x5, x6, x7, x8, x9, x10 = X[:, :10].T
+    return 0.823 * (0.9 * x1 - 0.9 * x2 + 1.2 * (x3**2 - 1 / 3) + x4 * x5
+                    + 0.6 * x6 + 0.7 * (x7**2 - 1 / 3) + 0.8 * (x8**2 - 1 / 3) + 0.6 * x9
+                    + 0.6 * (np.abs(x10) - 0.5))
 
 
-def _tail5(X):
-    x1, x2 = X[:, 0], X[:, 1]
-    return 3 * x1 + 1.5 * np.sin(4 * np.pi * x2) * (x1 < -0.6)
-
-
-def _bulk5(X):
-    x1, x2 = X[:, 0], X[:, 1]
-    return 3 * x1 + 1.5 * np.sin(4 * np.pi * x2) * (np.abs(x1) < 0.2)
-
-
-def _logistic5(X):
-    x1, x2, x3, x4, x5 = X[:, :5].T
-    return 0.8 * x1 - 0.8 * x2 + 0.6 * x3 + 0.4 * x4 - 0.3 * x5
-
-
-def _smooth5(X):
-    x1, x2, x3 = X[:, :3].T
-    return 1.3 * np.sin(np.pi * x1) + np.cos(np.pi * x2) + 0.8 * x3
-
-
-def _step5(X):
-    x1, x2, x3 = X[:, :3].T
-    return 1.6 * (x1 > 0) - 1.6 * (x2 > 0.4) + 1.2 * (x3 > -0.3) - 0.6
-
-
-def _sparse5(X):
-    x1, x2, x3 = X[:, :3].T
-    return 1.2 * x1 - 1.2 * x2 + 1.5 * (x3**2 - 1 / 3)
-
-
-def _additive5(X):
-    x1, x2, x3, x4, x5 = X[:, :5].T
-    return np.sin(np.pi * x1) + 1.5 * (x2**2 - 1 / 3) - np.abs(x3) + 0.5 + 0.8 * x4 - 0.6 * x5
-
-
-def _interaction5(X):
-    x1, x2, x3, x4, x5 = X[:, :5].T
-    return 2.5 * x1 * x2 * x3 + 1.5 * x4 * x5
-
-
-# Module-level functions, so a DGP pickles into worker processes.
-def _base(X): return _doubled(_base5, X)
 def _g05(X): return 0.5 * _base(X)
 def _g1(X): return _base(X)
 def _g2(X): return 2.0 * _base(X)
 def _g3(X): return 3.0 * _base(X)
-# tail and bulk are not doubled: their point is where the feature sits
-# relative to pi (small in the tail, near 1/2 in the bulk), and a second
-# block in X6 would move pi under the feature. They have 2 confounders.
-def _tail(X): return _tail5(X)
-def _bulk(X): return _bulk5(X)
-def _logistic(X): return _doubled(_logistic5, X)
-def _smooth(X): return _doubled(_smooth5, X)
-def _step(X): return _doubled(_step5, X, center=0.5)
-def _sparse(X): return _doubled(_sparse5, X)
-def _additive(X): return _doubled(_additive5, X)
-def _interaction(X): return _doubled(_interaction5, X)
+
+
+# tail and bulk have 2 confounders: their point is where the feature sits
+# relative to pi (small in the tail, near 1/2 in the bulk), and terms in
+# X3..X10 would move pi under the feature.
+def _tail(X):
+    x1, x2 = X[:, 0], X[:, 1]
+    return 3 * x1 + 1.5 * np.sin(4 * np.pi * x2) * (x1 < -0.6)
+
+
+def _bulk(X):
+    x1, x2 = X[:, 0], X[:, 1]
+    return 3 * x1 + 1.5 * np.sin(4 * np.pi * x2) * (np.abs(x1) < 0.2)
+
+
+def _logistic(X):
+    return 0.882 * (X[:, :10] @ np.array([0.8, -0.8, 0.6, 0.4, -0.3, 0.4, -0.4, 0.3, 0.3, -0.2]))
+
+
+def _smooth(X):
+    x1, x2, x3, x4, x5, x6, x7, x8, x9, x10 = X[:, :10].T
+    return 0.843 * (1.3 * np.sin(np.pi * x1) + np.cos(np.pi * x2) + 0.8 * x3 + 0.6 * np.tanh(2 * x4)
+                    - 0.5 * np.cos(np.pi * x5) + 0.5 * np.sin(np.pi * x6) + 0.4 * x7 - 0.4 * x8
+                    + 0.3 * np.sin(np.pi * x9) + 0.3 * np.cos(np.pi * x10))
+
+
+# step: three large steps in X1..X3 and seven smaller centred ones in X4..X10.
+_STEP_EXTRA_CUTS = np.array([0.5, -0.2, 0.0, 0.3, -0.5, 0.2, -0.4])
+_STEP_EXTRA_SIZES = np.array([0.6, -0.6, 0.5, -0.5, 0.4, -0.4, 0.4])
+
+
+def _step(X):
+    x1, x2, x3 = X[:, :3].T
+    big = 1.6 * (x1 > 0) - 1.6 * (x2 > 0.4) + 1.2 * (x3 > -0.3) - 1.1
+    small = ((X[:, 3:10] > _STEP_EXTRA_CUTS) - (1 - _STEP_EXTRA_CUTS) / 2) @ _STEP_EXTRA_SIZES
+    return 0.5 + 0.895 * (big + small)
+
+
+def _sparse(X):
+    x1, x2, x3, x4, x5, x6, x7, x8, x9, x10 = X[:, :10].T
+    return 0.872 * (1.2 * x1 - 1.2 * x2 + 1.5 * (x3**2 - 1 / 3) + 0.5 * x4 - 0.5 * x5 + 0.4 * x6
+                    - 0.4 * x7 + 0.6 * (x8**2 - 1 / 3) + 0.3 * x9 - 0.3 * x10)
+
+
+def _additive(X):
+    x1, x2, x3, x4, x5, x6, x7, x8, x9, x10 = X[:, :10].T
+    return 0.818 * (np.sin(np.pi * x1) + 1.5 * (x2**2 - 1 / 3) - np.abs(x3) + 0.5 + 0.8 * x4 - 0.6 * x5
+                    + 0.6 * np.cos(np.pi * x6) + 0.5 * np.tanh(3 * x7) - 0.6 * ((x8 > 0) - 0.5)
+                    + 0.8 * x9**3 + 0.5 * (np.abs(x10) - 0.5))
+
+
+def _interaction(X):
+    x1, x2, x3, x4, x5, x6, x7, x8, x9, x10 = X[:, :10].T
+    return 0.814 * (2.5 * x1 * x2 * x3 + 1.5 * x4 * x5 + 1.2 * x6 * x7 + 1.5 * x8 * x9 * x10)
 
 
 def _additive_g2(X): return 2.0 * _additive(X)
@@ -370,28 +413,26 @@ def _additive_g2(X): return 2.0 * _additive(X)
 # Hard representers. hard_shared's logit is the outcome's own baseline f, so
 # a learner that smooths over a feature of f misses it in alpha-hat and in
 # mu-hat alike, and the two errors line up. hard_unshared's logit is f on the
-# covariates permuted as (X3, X1, X4, X5, X2):
-#     sin(2 pi X3) + 1.2 X1 X4 + cos(pi (X4 + X5)) + 0.8 1{X5 > 0} X2,
-# none of whose terms appears in mu or tau, or correlates with one. The
-# covariates are iid, so the two logits have exactly the same distribution:
-# the same overlap and the same difficulty, and they differ only in whether
-# alpha0's hard features are mu's. The scales 0.78 and 1.56 give the logit
-# the standard deviation of overlap_g1 and overlap_g2. With p = 15 f is
-# doubled, so both blocks are permuted the same way (X8, X6, X9, X10, X7 in
-# the second); the blocks are iid, so sd(f), corr(f(X), f(X perm)) and the
-# scales are unchanged.
-_PERM = [2, 0, 3, 4, 1, 7, 5, 8, 9, 6]
-def _hard_shared_1(X): return 0.78 * _f(X)
-def _hard_shared_2(X): return 1.56 * _f(X)
-def _hard_unshared_1(X): return 0.78 * _f(X[:, _PERM])
-def _hard_unshared_2(X): return 1.56 * _f(X[:, _PERM])
+# covariates permuted as (X3, X1, X4, X5, X2, X8, X9, X10, X6, X7): its
+# nonlinear terms, such as sin(2 pi X3), 1.2 X1 X4 and X6 X7, appear nowhere
+# in mu or tau. Its linear part is another linear function of X1..X10, so the
+# two logits share part of a linear direction (corr(f(X), f(X perm)) =
+# _RHO_F). The covariates are iid, so the two logits have exactly the same
+# distribution: the same overlap and the same difficulty. _HARD_C gives the
+# logit the standard deviation of overlap_g1; twice it, overlap_g2's.
+_PERM = [2, 0, 3, 4, 1, 7, 8, 9, 5, 6]
+_HARD_C = 0.668
+def _hard_shared_1(X): return _HARD_C * _f(X)
+def _hard_shared_2(X): return 2 * _HARD_C * _f(X)
+def _hard_unshared_1(X): return _HARD_C * _f(X[:, _PERM])
+def _hard_unshared_2(X): return 2 * _HARD_C * _f(X[:, _PERM])
 
 
 # The mixing ladder between them: rho = c [w f(X) + sqrt(1 - w^2) f(X perm)] / k_w.
-# w = 1 is hard_shared and w = 0 is hard_unshared. corr(f(X), f(X perm)) is
-# -0.0625 (4M draws), so k_w = sqrt(1 + 2 w sqrt(1 - w^2) (-0.0625)) keeps
-# sd(rho) equal to sd(c f) at every w, and the overlap matched.
-_RHO_F = -0.0625
+# w = 1 is hard_shared and w = 0 is hard_unshared. With corr(f(X), f(X perm))
+# = _RHO_F (4M draws), k_w = sqrt(1 + 2 w sqrt(1 - w^2) _RHO_F) keeps sd(rho)
+# equal to sd(c f) at every w, and the overlap matched.
+_RHO_F = 0.083
 
 
 def _mix(w, c):
@@ -402,10 +443,10 @@ def _mix(w, c):
     return logit
 
 
-def _mix33_1(X): return _mix(1 / 3, 0.78)(X)
-def _mix67_1(X): return _mix(2 / 3, 0.78)(X)
-def _mix33_2(X): return _mix(1 / 3, 1.56)(X)
-def _mix67_2(X): return _mix(2 / 3, 1.56)(X)
+def _mix33_1(X): return _mix(1 / 3, _HARD_C)(X)
+def _mix67_1(X): return _mix(2 / 3, _HARD_C)(X)
+def _mix33_2(X): return _mix(1 / 3, 2 * _HARD_C)(X)
+def _mix67_2(X): return _mix(2 / 3, 2 * _HARD_C)(X)
 
 
 # steps10, meant for rieszboost: ten centred steps in X1..X10, with signs
@@ -452,13 +493,10 @@ BINARY = {d.name: d for d in [
 
 # ------------------------------------------------- continuous exposure ---
 
-def _shift_mean5(X):
-    x1, x2, x3, x4, x5 = X[:, :5].T
-    return 0.8 * x1 - 0.6 * x2 + 0.5 * (x3**2 - 1 / 3) + 0.4 * x4 * x5
-
-
 def _shift_mean(X):
-    return _doubled(_shift_mean5, X)
+    x1, x2, x3, x4, x5, x6, x7, x8, x9, x10 = X[:, :10].T
+    return 0.845 * (0.8 * x1 - 0.6 * x2 + 0.5 * (x3**2 - 1 / 3) + 0.4 * x4 * x5 + 0.4 * x6 - 0.3 * x7
+                    + 0.3 * np.sin(np.pi * x8) + 0.3 * (x9**2 - 1 / 3) + 0.2 * x10)
 
 
 def _scale_one(X): return np.ones(len(X))
@@ -486,7 +524,7 @@ class ShiftDGP:
     eps: Callable[[int, np.random.Generator], np.ndarray]
     eps_pdf: Callable[[np.ndarray], np.ndarray]
     p: int = P
-    sigma: float = 1.0
+    sigma: float = SIGMA
 
     @property
     def covariates(self) -> list[str]:

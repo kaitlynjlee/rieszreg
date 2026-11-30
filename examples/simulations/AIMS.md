@@ -130,25 +130,78 @@ five estimands.
   The main results had 5 covariates, all confounders; the user wants at
   least 10 confounders, plus a few covariates that are not confounders.
   Now p = 15: X1–X10 are confounders, X11 and X12 enter only the outcome
-  (h(X) = 0.8 sin(πX11) + 1.2(X12² − 1/3), 17% of Var(μ)), and X13–X15 are
-  noise. Each 5-covariate function (the logits, the outcome's f and τ, the
-  shift's mean m) enters twice, in X1–X5 and in X6–X10, summed and divided
-  by √2 around its mean. The blocks are iid, so its mean and variance are
-  unchanged. On 10⁶ draws, sd(logit) is unchanged in every DGP and the
-  overlap ladder keeps its overlap (share with min(π, 1−π) < 0.05: 0.0, 0.0004,
-  0.095, 0.27 against 0.0, 0.0001, 0.096, 0.28), while every feature
-  has 1/√2 of its old amplitude over twice as many covariates, so the fits are harder at the
-  same n. ψ₀ is still 1 for the ATE and the TSM; the ATT, shift and LASE
-  truths moved slightly. Exceptions: `steps10` already used X1–X10 (p = 20);
-  `sparse50` stays p = 50 with 6 covariates in its logit; `tail_feature` and
+  (through h, 19% of Var(μ)), and X13–X15 are noise. Exceptions: `steps10`
+  already used X1–X10 (p = 20); `sparse50` stays p = 50; `tail_feature` and
   `bulk_feature` keep their 2-covariate logit, because their point is where
-  the feature sits relative to π, which a second block would move;
-  `logistic` gained a −0.3 X5 term (coefficients' sum of squares unchanged)
-  and the shift mean a 0.4 X4X5 term (sd(m) 0.596 → 0.611), so all ten
-  covariates confound. The results restart in `results/split_p15`; the
-  5-covariate results stay in `results/final_split` (code at b743e3a).
-  Every claim needs re-checking on the new run, since the doubled DGPs are
-  harder to fit.
+  the feature sits relative to π, which terms in X3–X10 would move.
+  ψ₀ is 1 for the ATE and the TSM; the ATT, shift and LASE truths are
+  integrated by Monte Carlo (`dgp.true_psi`).
+- **How X6–X10 enter: weaker terms, not a doubled copy (user's decision,
+  2026-11-30).** From 2026-11-07 the ten confounders came from doubling:
+  each 5-covariate function (the logits, the outcome's f and τ, the shift's
+  mean m) entered once in X1–X5 and once in X6–X10, each copy at 1/√2 of its
+  amplitude. The user did not like the doubling. Now each logit is
+  c [g₅(X1..X5) + e(X6..X10)]: the 5-covariate logit g₅ plus five weaker
+  terms e of the same kind (linear terms for `logistic`, univariate shapes
+  for `additive`, products for `interaction`, and so on; `dgp.py`'s
+  docstring has every one). The scale c (0.81–0.90) makes sd(logit) equal
+  the 5-covariate value, at which the overlap was calibrated. On 10⁶ draws
+  sd(logit), sd(α₀) and the overlap match the doubled DGPs within noise in
+  every DGP: in the overlap ladder the share of units with
+  min(π, 1−π) < 0.05 is 0.0, 0.0003, 0.095, 0.27, against 0.0, 0.0004,
+  0.095, 0.27. The one exception is `step`, 1.0% of units against 0.3%.
+  The shift's mean m is built the same way, with sd(m) = 0.611 as before.
+  X6–X10 enter f through four weaker nonlinear terms and the linear part
+  below. Results from the doubled DGPs are in `results/split_p15`.
+- **The outcome μ is about half linear (user's decision, 2026-11-30).**
+  μ(a, X) = f(X) + h(X) + a τ(X) + 0.6 (sin 2a − a sin 2)(1 + X1), with
+
+      f(X) = 0.75 [f₅(X1..X5) + 0.8 (X6² − 1/3) + 0.6 cos(πX7) − 0.6 X8 + 0.8 X9 X10]
+             + (0.70, 0.56, −0.70, 0.56, 0.42, −0.56, 0.42, 0, 0.42, −0.42) · (X1, ..., X10)
+      h(X) = 0.75 [0.8 sin(πX11) + 1.2 (X12² − 1/3)] + 0.56 X11
+
+  where f₅(X) = sin(2πX1) + 1.2 X2X3 + cos(π(X3 + X4)) + 0.8·1{X4 > 0}X5
+  is the earlier baseline. A linear fit in (A, X) now explains about half of
+  Var(μ) (linear R² 0.49–0.55 in the binary DGPs other than the hard ladder;
+  it was 0.20–0.26), at the same Var(μ). τ is unchanged, in X1–X5 only (8%
+  linear; next bullet). The linear direction of f is nearly uncorrelated
+  with the overlap ladder's logit (corr 0.01), on purpose: a linear term
+  along the logit would line μ̂'s errors up with α̂'s where α₀ is large.
+  Why: with the 24%-linear μ, μ̂ was so poor at n = 1000 that even the
+  reference plug-in undercovered, so the simulation measured the outcome
+  learner more than α̂. Evidence (100 replicates of the ATE at n = 1000 on
+  `overlap_g1`, `overlap_g2`, `interaction` and `additive`, the pilot's
+  XGBoost μ̂, the plug-in clipped at 0.01; paired over replicates):
+  - Removing the doubling alone barely mattered: μ̂'s RMSE rose by 0.02
+    (MCSE 0.004) and the plug-in's coverage did not move (differences
+    0.00–0.03, MCSE 0.03–0.04).
+  - The half-linear μ cut μ̂'s RMSE from 1.04 to 0.88 (−0.17, MCSE 0.004)
+    and ψ̂'s RMSE by about 15%.
+  - The plug-in's bias/sd fell from 0.92 to 0.30 in `interaction` and from
+    0.78 to 0.21 in `overlap_g2`. Its coverage rose from 0.87 to 0.92 in
+    `interaction` and from 0.89 to 0.93 in `overlap_g1`, and was 0.96 in
+    `additive`. In `overlap_g2` it stayed at 0.85: the bias is gone, but the
+    SE is too small under weak overlap.
+  - τ̂ got slightly worse (RMSE +0.02, MCSE 0.006).
+  - XGBoost chose its smallest learning rate, 0.03, in 15–35% of the
+    outcome fits (1–7% before), so the outcome model's grid now starts at
+    0.01; the propensity and classifier grids keep 0.03 as their smallest
+    learning rate (`pilot.py`, sixth grid move). The cross-validated MSE
+    was nearly flat from 0.01 to 0.3 in a 6-fit check, so this edge may be
+    a near-tie; the pilot's stored scores will tell. It adds about 85
+    core-hours to the 100-replicate pilot (about 550 in all).
+  The logits changed too, so every task reruns, in `results/split_v3`.
+- **The effect τ is in X1–X5 only (user's decision, 2026-11-30).** In the
+  p = 15 pilot every estimator, the reference plug-in included, undercovered
+  in `interaction`, `overlap_g1`/`g2` and the heterogeneous shifts, and the
+  semi-oracles covered: the remainder (α̂ − α₀)(μ₀ − μ̂) was about one SD.
+  XGBoost recovered about 5% of Var(τ) at n = 1000, with τ doubled into
+  X1–X10. A broader XGBoost grid cut the error of m(μ̂) by only 5–10%, and
+  halving the noise sd cut it by 5% and made coverage worse (the SE shrank,
+  the bias did not). τ is now undoubled, at full amplitude in X1–X5. That
+  alone did not fix the coverage, which led to the half-linear μ above.
+  (`pilot.py` redoes any outcome task whose stored `OUTCOME_VERSION` or σ
+  differs from `dgp.py`'s.)
 - **DGPs.** All are in `dgp.py`.
   - **ATE, 8 core DGPs (main text, 500 replicates):**
     - the overlap ladder, `overlap_g05` to `overlap_g3`, for the boundary;
@@ -506,15 +559,15 @@ Comparators and measures:
 DGP names:
 - **overlap_gγ** scales the propensity logit by γ. A larger γ means weaker
   overlap.
-- **additive_g2** is additive with its logit doubled.
+- **additive_g2** is additive with its logit multiplied by 2.
 - **The alignment ladder** has w, the share of the propensity's hard features
   that the outcome also has:
   - hard_unshared is w = 0;
   - mix33 is w = 1/3;
   - mix67 is w = 2/3;
   - hard_shared is w = 1.
-- **The suffix _1 or _2** is the ladder's overlap level: good (logit scale
-  0.78) or weak (1.56).
+- **The suffix _1 or _2** is the ladder's overlap level: good (sd(logit)
+  0.88, as in overlap_g1) or weak (1.77, as in overlap_g2).
 
 The code is in `dgp.py` and `pilot.py`, and the full output is in
 `results/pilot_summary_0_50.txt`. Run `python dgp.py` for the diagnostics and
