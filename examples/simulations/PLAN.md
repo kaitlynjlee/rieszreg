@@ -97,17 +97,30 @@ cd ~/Documents/research/rieszreg_sims/rieszreg && .venv/bin/python examples/simu
 
 (`PYTHONPYCACHEPREFIX` may be needed; see the local-env notes.)
 
-**On Savio instead** (`savio_timing.sh`). One savio3 node, the six learners side by side, one thread each, reps 0–2.
+**On Savio** (`savio_timing.sh`, job 43375425, 2026-12-16). One savio3 node, the six learners side by side, one thread each, reps 0–2.
 It runs sweeps for n ≤ 16,000, then the modal setting alone at n = 32,000 and 64,000.
-At 64,000 the direct solver is skipped for memory (about 68 GB, recorded), and CG needs about 26 GB. The job has a 24 h limit.
 
-**Main display (mockup).** Two log–log panels sharing x = n.
-- Left: seconds per tuning sweep, one line per learner, with krrr direct, CG and RFF in one color and three line styles.
+Measured at n = 16,000 (rep 2, sweep seconds): rieszboost 92, forestriesz 91, riesznet 129, krrr CG 108, krrr RFF 16.
+CG's peak memory was 4.1, 15.5 and 61.6 GB at 16,000, 32,000 and 64,000, while every other learner stayed under 2.3 GB.
+The direct solver took about 51 s per fit at 8,000 and grows about 8× per doubling; it was still running at the time of writing.
+RFF's α̂ RMSE matched the exact solvers' (0.72 against 0.72).
+
+**Decision (2026-12-16): kernel ridge by its approximate solver (RFF), and larger n.**
+A second job runs rieszboost, riesznet, forestriesz and krrr_rff at n = 128,000, 256,000, 512,000 and 1,024,000, one fit at the modal setting each, reps 0–2.
+The command is in `savio_timing.sh`'s header.
+Locally, at 128,000, RFF took 3.5 s and 4.6 GB, rieszboost 5 s, and forestriesz 97 s. At 1,024,000 RFF should need about 37 GB.
+The exact solvers stay as reference lines up to where they ran: CG to 64,000, direct to 32,000 or less. Past that, CG would need about 250 GB at 128,000 and direct about 116 GB at 64,000 (`timing.kernel_gb`, calibrated on the Savio runs).
+
+**What this does to the claim.** With RFF, kernel ridge is the *cheapest* learner, not the slowest.
+So claim 2 is no longer "kernel ridge is slow". It becomes: **every learner in the package scales to a million rows on one core; kernel ridge does so only with its approximate solver, which costs nothing in α̂ RMSE here, while its exact solvers hit a wall (cubic time for direct, quadratic memory for both).**
+
+**Main display (mockup).** Two log–log panels sharing x = n, from 500 to 1,024,000.
+- Left: seconds per fit at the modal setting, one line per learner. Kernel ridge is drawn solid for RFF, with exact CG and direct dashed and ending where they stopped.
 - Right: peak memory, same lines.
 
-A line ends where its learner timed out or was skipped for memory. α̂ RMSE goes in a small table beside the plots, or as point labels.
+The tuning cost (grid sweeps, n ≤ 16,000) and α̂ RMSE go in a small table beside the plots.
 
-> *Caption: Only exact kernel ridge grows faster than n log n: the direct solver's time is cubic, and both exact solvers hold an n × n kernel matrix, so they need ___ GB at n = 32,000. Random Fourier features keep kernel ridge within ___× of the forest, with α̂ RMSE within ___ of the exact fit.*
+> *Caption: The package's learners all fit a million rows on one core within ___ minutes. Kernel ridge does so with random features, matching its exact fit's α̂ RMSE, while the exact solvers stop at ___ rows: cubic time for the direct solver, ___ GB of kernel matrix for conjugate gradients.*
 
 ---
 

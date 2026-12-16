@@ -4,22 +4,29 @@
 # process, the six side by side, so no two fits of one learner overlap. Output
 # goes to $RIESZ_SIM_OUT/timing.
 #
-# Each learner, for reps 0-2:
-#   1. n = 500 ... 16000: one fit at every setting of its pilot grid (the sweep),
-#      1-hour limit per task;
-#   2. n = 32000 and 64000: the modal setting alone (--quick), 4-hour limit per
-#      task.
-# A learner that times out or fails at some n is not run at larger n (timing.py
-# reads the earlier records). A krrr fit whose kernel matrices would need more
-# than MEM_GB is skipped and recorded with its estimate: at 64000 the direct
-# solver needs about 68 GB, so it is skipped there, and CG about 26 GB.
+# Each learner in METHODS, for the reps in REPS (default 0-2):
+#   1. n in NS_SWEEP (default 500 ... 16000): one fit at every setting of its
+#      pilot grid (the sweep), 1-hour limit per task;
+#   2. n in NS_QUICK (default 32000 and 64000): the modal setting alone
+#      (--quick), 4-hour limit per task.
+# Either list can be empty. A learner that times out or fails at some n is not
+# run at larger n (timing.py reads the earlier records). A krrr_direct or
+# krrr_cg fit whose estimated peak memory (timing.kernel_gb, calibrated on job
+# 43375425) is over MEM_GB is skipped and recorded with the estimate.
 #
-# Laptop extrapolation (one thread): the direct solver's sweep takes about 20
-# minutes at 16000 and one fit about 25 minutes at 32000, so krrr_direct takes
-# about 50 minutes per replicate. CG at 64000 is the unknown; the job's 24 hours
-# cover three 4-hour timeouts on top. Peak memory with all six running is about
-# 17 GB (direct, 32000) + 26 GB (CG, 64000) + a few GB, within a savio3
-# node's 96 GB.
+# Runs, 2026-12-16:
+#   job 43375425, the defaults: all six learners. Measured on savio3, rep 2 at
+#   n = 16000, sweep seconds: rieszboost 92, forestriesz 91, riesznet 129,
+#   krrr_cg 108, krrr_rff 16; CG peaked at 4.1, 15.5 and 61.6 GB at 16000,
+#   32000 and 64000; the direct solver at about 51 s per fit at 8000, growing
+#   about 8 times per doubling.
+#   The large-n extension (decided 2026-12-16: kernel ridge by its approximate
+#   solver, random features, and larger n), one fit per learner and n:
+#     mkdir -p logs && METHODS="rieszboost riesznet forestriesz krrr_rff" NS_SWEEP="" \
+#       NS_QUICK="128000 256000 512000 1024000" sbatch savio_timing.sh
+#   Projected from 64000 (one fit): rieszboost about 1-2 min, forestriesz
+#   about 20 min, riesznet under an hour, krrr_rff about 2 min and 36 GB at
+#   1024000, so a few hours in all.
 #
 # Times are wall times on one savio3 core, so they are comparable with each
 # other, not with the laptop's smoke test (results/timing).
@@ -41,15 +48,18 @@
 
 set -euo pipefail
 REPS=${REPS:-0:3}
-MEM_GB=${MEM_GB:-40}
+MEM_GB=${MEM_GB:-80}
 METHODS=${METHODS:-"rieszboost riesznet forestriesz krrr_direct krrr_cg krrr_rff"}
+# No colon: an empty list set on the command line stays empty (skips that phase).
+NS_SWEEP=${NS_SWEEP-"500 1000 2000 4000 8000 16000"}
+NS_QUICK=${NS_QUICK-"32000 64000"}
 
 export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
 export UV_CACHE_DIR=${UV_CACHE_DIR:-/global/scratch/users/$USER/.uv-cache}
 export PYTHONUNBUFFERED=1
 
 cd "$HOME/rieszreg/examples/simulations"
-echo "timing, reps $REPS, methods: $METHODS"
+echo "timing, reps $REPS, methods: $METHODS; sweep n: ${NS_SWEEP:-none}; quick n: ${NS_QUICK:-none}"
 # Startup steps print a timestamp first and time out, so a hang at startup
 # (both jobs of 2026-12-16 sat silent here until their time limits) fails
 # within minutes and the log says where. Python is resolved once, so the six
@@ -64,11 +74,16 @@ echo "python: $PY"
 
 echo "$(date '+%F %T') starting the learners; each logs to logs/timing_${SLURM_JOB_ID}_<learner>.log"
 for m in $METHODS; do
+  # shellcheck disable=SC2086  # NS_SWEEP and NS_QUICK are word lists
   (
-    "$PY" -u timing.py run --methods "$m" --ns 500 1000 2000 4000 8000 16000 \
-      --reps "$REPS" --timeout 3600 --mem-gb "$MEM_GB"
-    "$PY" -u timing.py run --methods "$m" --ns 32000 64000 --quick \
-      --reps "$REPS" --timeout 14400 --mem-gb "$MEM_GB"
+    if [ -n "$NS_SWEEP" ]; then
+      "$PY" -u timing.py run --methods "$m" --ns $NS_SWEEP \
+        --reps "$REPS" --timeout 3600 --mem-gb "$MEM_GB"
+    fi
+    if [ -n "$NS_QUICK" ]; then
+      "$PY" -u timing.py run --methods "$m" --ns $NS_QUICK --quick \
+        --reps "$REPS" --timeout 14400 --mem-gb "$MEM_GB"
+    fi
   ) > "logs/timing_${SLURM_JOB_ID}_${m}.log" 2>&1 &
 done
 wait

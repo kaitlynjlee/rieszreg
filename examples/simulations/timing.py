@@ -81,14 +81,19 @@ def _rss_gb():
 
 
 def kernel_gb(method, n):
-    """Memory of the kernel matrices a krrr solve holds: K_oo (n_o^2), K_vo
-    (n_v n_o), and for the direct solver the eigenvectors (n_o^2) and LAPACK's
-    workspace (about n_o^2 more)."""
+    """Peak memory of a krrr solve, from the kernel matrices it holds: K_oo
+    (n_o^2) and K_vo (n_v n_o), and for the direct solver the eigenvectors
+    (n_o^2) and LAPACK's workspace (about n_o^2 more). Calibrated on Savio
+    (job 43375425, 2026-12-16): CG peaked at 2.4 times its two matrices at
+    n = 16000, 32000 and 64000 (4.1, 15.5 and 61.6 GB; the kernel
+    evaluation's temporaries), and the direct solver at 1.7 times its four
+    at n = 4000 and 8000."""
     if method not in ("krrr_direct", "krrr_cg"):
         return 0.0
     n_o, n_v = (1 - VALID_FRAC) * n, VALID_FRAC * n
-    mats = n_o**2 + n_v * n_o + (2 * n_o**2 if method == "krrr_direct" else 0)
-    return 8 * mats / 1e9
+    if method == "krrr_cg":
+        return 2.4 * 8 * (n_o**2 + n_v * n_o) / 1e9
+    return 1.7 * 8 * (3 * n_o**2 + n_v * n_o) / 1e9
 
 
 def task_path(method, n, rep):
