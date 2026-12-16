@@ -20,8 +20,11 @@ plus five weaker terms in X6..X10 of the same kind (linear for logistic,
 univariate shapes for additive, products for interaction, and so on):
     rho(X) = c [g5(X) + e(X)],
 with c chosen so that sd(rho) equals sd(g5), the value the overlap was
-calibrated at with p = 5 (c = 0.81 to 0.90; X1..X5 keep 64-80% of Var(rho)).
-X6..X10 are thus weaker confounders than X1..X5. (From 2026-11-07 to
+calibrated at with p = 5 (c = 0.81 to 0.90; X1..X5 keep 66-88% of Var(rho):
+about 2/3 in the overlap ladder, additive, interaction and hard DGPs, 78% in
+logistic, 85-88% in smooth, sparse50 and step, from first-order Sobol indices
+on 10^6 draws). X6..X10 are thus weaker confounders than X1..X5. They make up
+30% of Var(f) and do not enter tau. (From 2026-11-07 to
 2026-11-30 the ten covariates instead entered as two copies of g5, one in
 X1..X5 and one in X6..X10, each at 1/sqrt(2) of its amplitude.)
 

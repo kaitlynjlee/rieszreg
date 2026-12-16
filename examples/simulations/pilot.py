@@ -28,8 +28,10 @@ Blocks (see dgp.py for the DGPs):
              logistic regression, each unclipped and clipped at 0.01 and 0.05)
              and five Riesz learners.
   tsm        TSM at A = 1, n in {250, 1000, 4000}, claim 3. rieszboost with the
-             squared and the KL loss, and the XGBoost plug-in; riesznet, krrr
-             and forestriesz (squared loss) for the rate across learners.
+             squared, the KL and the bounded squared loss (alpha-hat in
+             (0, BSQ_HI)), all three added or kept on 2026-12-16. Before that
+             the block also ran the XGBoost plug-in, riesznet, krrr,
+             forestriesz and classif_aug (split_v3 reps 0-99).
   tsm_align  TSM at A = 1, n = 1000, on the weak-overlap alignment ladder: claim 3
              where psi-hat depends on alpha-hat.
   shift      Additive shift by 0.5, n = 1000, claim 1. The classification density
@@ -144,7 +146,9 @@ BLOCKS = {
     "tsm": dict(
         estimand="TSM", ns=[250, 1000, 4000],
         dgps=["additive", "additive_g2", "interaction"],
-        methods=["plugin_xgb", "rieszboost", "rieszboost_kl", "riesznet", "krrr", "forestriesz", "classif_aug"]),
+        # Only the loss ladder from 2026-12-16 on. split_v3's reps 0-99 also hold
+        # plugin_xgb, riesznet, krrr, forestriesz and classif_aug.
+        methods=["rieszboost", "rieszboost_kl", "rieszboost_bsq"]),
     "tsm_align": dict(
         estimand="TSM", ns=[1000],
         dgps=["hard_unshared_2", "mix33_2", "mix67_2", "hard_shared_2"],
@@ -164,7 +168,15 @@ BLOCKS = {
         estimand="LOCALSHIFT", ns=[1000],
         dgps=list(D.SHIFT),
         methods=["plugin_classif", "rieszboost", "riesznet", "krrr", "classif_aug"]),
+    # Claim 4 (PLAN.md): a Riesz super learner against a plug-in super learner
+    # with the same four learner families (superlearner.py). The datasets are
+    # the ATE block's overlap_g1 replicates (sample_data ignores the block).
+    "sl": dict(
+        estimand="ATE", ns=[1000],
+        dgps=["overlap_g1"],
+        methods=["riesz_sl", "plugin_sl"]),
 }
+SL_METHODS = ("riesz_sl", "plugin_sl")
 # Estimands with a continuous exposure: alpha-hat is evaluated at the observed
 # (A, X), not as the pair (alpha-hat(1, x), alpha-hat(0, x)).
 CONTINUOUS = ("SHIFT", "LOCALSHIFT")
@@ -263,6 +275,7 @@ GRIDS = {
     "forestriesz": _grid(min_samples_leaf=[1, 2, 5, 10, 20, 50, 100]),
 }
 GRIDS["rieszboost_kl"] = GRIDS["rieszboost"]
+GRIDS["rieszboost_bsq"] = GRIDS["rieszboost"]
 
 
 # ------------------------------------------------------------- data ---
@@ -331,11 +344,23 @@ def _estimand(estimand, covs):
 # --------------------------------------------------------- learners ---
 # A Riesz learner is make(estimand, covs, n_train, train, **setting) -> unfitted estimator.
 
+# The upper bound of rieszboost_bsq's alpha-hat, used on the TSM only: the cap of
+# the TSM's reference plug-in, 1 / 0.01 (_alpha_cap("TSM", 0.01)). The TSM's
+# alpha0 = A / pi lies in [0, inf), and above 100 on 1.2% of additive_g2's
+# covariate law (pi < 0.01), none of additive's or interaction's.
+BSQ_HI = 100.0
+
+
 def _rieszboost(loss):
+    """rieszboost with the squared loss (identity link), the KL loss (exp link,
+    alpha-hat > 0), or the bounded squared loss (squared loss through a scaled
+    sigmoid link, alpha-hat in (0, BSQ_HI)); the three are the TSM's loss ladder."""
     def make(est, covs, train, max_depth, reg_lambda, learning_rate):
         from rieszboost import RieszBooster
-        from rieszreg import KLLoss, SquaredLoss
-        return RieszBooster(estimand=est, loss=KLLoss() if loss == "kl" else SquaredLoss(),
+        from rieszreg import BoundedSquaredLoss, KLLoss, SquaredLoss
+        lossf = {"squared": SquaredLoss, "kl": KLLoss,
+                 "bsq": lambda: BoundedSquaredLoss(lo=0.0, hi=BSQ_HI)}[loss]()
+        return RieszBooster(estimand=est, loss=lossf,
                             n_estimators=3000, learning_rate=learning_rate, max_depth=max_depth,
                             reg_lambda=reg_lambda, subsample=0.8, early_stopping_rounds=50,
                             validation_fraction=VALID_FRAC, n_jobs=1, random_state=SEED)
@@ -384,7 +409,8 @@ def _forestriesz(est, covs, train, min_samples_leaf):
     return ForestRieszRegressor(estimand=est, min_samples_leaf=min_samples_leaf, n_jobs=1, random_state=SEED)
 
 
-RIESZ = {"rieszboost": _rieszboost("squared"), "rieszboost_kl": _rieszboost("kl"), "riesznet": _riesznet,
+RIESZ = {"rieszboost": _rieszboost("squared"), "rieszboost_kl": _rieszboost("kl"),
+         "rieszboost_bsq": _rieszboost("bsq"), "riesznet": _riesznet,
          "krrr": _krrr, "riesztree": _riesztree, "augforestriesz": _augforestriesz,
          "forestriesz": _forestriesz}
 
@@ -756,8 +782,11 @@ def run_task(block, dgp_name, n, rep, method, refit=False):
             path.write_text(json.dumps(rec))
             return path, False, rec["seconds"]
         test, alpha0, weak, pi = test_data(dgp_name, estimand)
-        fit = (fit_riesz if method in RIESZ else fit_classif_aug if method == "classif_aug" else
-               fit_plugin_classif if method == "plugin_classif" else fit_plugin_binary)
+        if method in SL_METHODS:
+            from superlearner import fit_sl as fit
+        else:
+            fit = (fit_riesz if method in RIESZ else fit_classif_aug if method == "classif_aug" else
+                   fit_plugin_classif if method == "plugin_classif" else fit_plugin_binary)
         # A refit (--refit) reuses the setting a finished task chose.
         predict, best, scores, tuned = fit(method, estimand, train, folds, covs, old["best"] if old else None)
         if old:
@@ -770,10 +799,12 @@ def run_task(block, dgp_name, n, rep, method, refit=False):
         rows = [{"variant": v, **r} for v, r in
                 _alpha_rows(predict(test), dgp_name, estimand, test, covs, alpha0, weak, pi).items()]
         rec = {"block": block, "dgp": dgp_name, "n": n, "rep": rep, "method": method, "rows": rows,
-               "best": best, "grid": GRIDS["xgb"] if method.startswith("plugin_") or method == "classif_aug" else GRIDS[method],
+               "best": best, "grid": None if method in SL_METHODS else GRIDS["xgb"] if method.startswith("plugin_") or method == "classif_aug" else GRIDS[method],
                "scores": scores, "seconds": time.time() - t0}
         if not old and isinstance(tuned, tuple):  # an XGBoost plug-in or classif_aug: (setting, number of trees)
             rec["n_trees"] = tuned[1]
+        if method in SL_METHODS:  # each member's setting, CV scores, weight and seconds
+            rec.update(tuned)
         if old:
             rec.update(grid=old["grid"], seconds=old["seconds"], refit_seconds=time.time() - t0,
                        refit_of={r["variant"]: r["rmse"] for r in old["rows"]})
@@ -789,7 +820,7 @@ def run_task(block, dgp_name, n, rep, method, refit=False):
 
 
 # Rough relative cost, so the slowest tasks start first.
-COST = {"classif_aug": 3, "riesznet": 10, "rieszboost": 6, "rieszboost_kl": 6, "augforestriesz": 3, "forestriesz": 3, "krrr": 3, "outcome": 2}
+COST = {"riesz_sl": 40, "plugin_sl": 10, "classif_aug": 3, "riesznet": 10, "rieszboost": 6, "rieszboost_kl": 6, "rieszboost_bsq": 6, "augforestriesz": 3, "forestriesz": 3, "krrr": 3, "outcome": 2}
 
 
 def cmd_run(args):
@@ -862,7 +893,7 @@ RIESZ_ATE = ["rieszboost", "riesznet", "krrr", "riesztree", "augforestriesz", "f
 # classif_aug's alpha-hat is a ratio of probabilities with no clip of its
 # own, so it is capped the same way (CAPPED).
 CAPPED = (*RIESZ, "classif_aug")
-CAP = {"ate": "01", "tsm": "01", "tsm_align": "01", "att": "05", "shift": "05", "localshift": "05"}
+CAP = {"ate": "01", "tsm": "01", "tsm_align": "01", "att": "05", "shift": "05", "localshift": "05", "sl": "01"}
 
 
 def headline(m, block):
@@ -890,6 +921,8 @@ CONTRASTS = list(dict.fromkeys(
     + [(b, a, ref) for b in ("tsm", "tsm_align")
        for a, ref in [("rieszboost_kl", "rieszboost"), ("rieszboost_kl", "plugin_xgb_clip01"),
                       ("rieszboost", "plugin_xgb_clip01")]]
+    # The bounded squared loss, against the other two losses and the plug-in.
+    + [("tsm", "rieszboost_bsq", ref) for ref in ("rieszboost", "rieszboost_kl", "plugin_xgb_clip01")]
     + [("shift", headline(m, "shift"), ref) for ref in ("plugin_classif", "plugin_classif_clip05")
        for m in ("rieszboost", "riesznet", "krrr")]
     # The ratio estimands, against the same references as the ATE and the shift.
@@ -905,6 +938,10 @@ CONTRASTS = list(dict.fromkeys(
         ("tsm_align", "plugin_xgb_clip01"), ("shift", "plugin_classif"), ("shift", "plugin_classif_clip05"),
         ("localshift", "plugin_classif"), ("localshift", "plugin_classif_clip05")]]
 ))
+# Only contrasts between methods the block still runs (the TSM dropped its
+# plug-in and every learner but rieszboost on 2026-12-16).
+CONTRASTS = [(b, x, y) for b, x, y in CONTRASTS
+             if all(v.split("_clip")[0] in BLOCKS[b]["methods"] for v in (x, y))]
 
 
 def contrast_table(df, col):

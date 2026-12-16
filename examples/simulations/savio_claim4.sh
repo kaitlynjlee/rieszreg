@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Savio job for claim 4 (PLAN.md): the Riesz super learner against the plug-in
+# super learner, pilot.py's block "sl" (overlap_g1, ATE, n = 1000; the learners
+# are in superlearner.py). Output goes to $RIESZ_SIM_OUT/claim4.
+#
+# Cost: about 130 core-seconds per replicate on the laptop (outcome 48, plugin_sl
+# 18, riesz_sl 66), so the 100-replicate pilot is about 4 core-hours: about
+# 10-15 minutes on one 32-core node. 500 replicates are about 18 core-hours,
+# under an hour. Tasks resume, so a later REPS range extends the run.
+#
+# Pilot first, then check the summary (psi-hat table, RMSE ratio against the
+# 1.10 margin, member weights, grid edges) before extending:
+#     mkdir -p logs && REPS=0:100 sbatch savio_claim4.sh
+#     RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=claim4 uv run python superlearner.py summarize
+#     mkdir -p logs && REPS=100:500 sbatch savio_claim4.sh
+#
+# Account and setup as in savio_final.sh (pull first; check the compiled
+# riesztree after any pull that touches packages/).
+#
+#SBATCH --job-name=riesz_claim4
+#SBATCH --account=co_biostat
+#SBATCH --partition=savio3
+#SBATCH --qos=biostat_savio3_normal
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=32
+#SBATCH --time=2:00:00
+#SBATCH --output=logs/claim4_%j.log
+
+set -euo pipefail
+REPS=${REPS:-0:100}
+
+export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
+export RIESZ_SIM_RUN=claim4
+export UV_CACHE_DIR=${UV_CACHE_DIR:-/global/scratch/users/$USER/.uv-cache}
+export PYTHONUNBUFFERED=1
+
+cd "$HOME/rieszreg/examples/simulations"
+echo "claim 4, reps $REPS on $SLURM_CPUS_PER_TASK cores"
+echo "code: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ../../packages || echo ' with uncommitted changes')"
+
+uv run python -u pilot.py run --blocks sl --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK"
+uv run python -u superlearner.py summarize
