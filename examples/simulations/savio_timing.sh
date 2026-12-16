@@ -50,15 +50,27 @@ export PYTHONUNBUFFERED=1
 
 cd "$HOME/rieszreg/examples/simulations"
 echo "timing, reps $REPS, methods: $METHODS"
-echo "code: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ../../packages || echo ' with uncommitted changes')"
+# Startup steps print a timestamp first and time out, so a hang at startup
+# (both jobs of 2026-12-16 sat silent here until their time limits) fails
+# within minutes and the log says where. Python is resolved once, so the six
+# learners do not start six uv runs at once on the same environment.
+echo "$(date '+%F %T') checking code"
+CODE=$(timeout 60 git rev-parse --short HEAD || echo "unknown (git timed out)")
+timeout 60 git diff --quiet HEAD -- . ../../packages || CODE="$CODE (uncommitted changes, or git timed out)"
+echo "code: $CODE"
+echo "$(date '+%F %T') resolving python"
+PY=$(timeout 600 uv run python -c 'import sys; print(sys.executable)')
+echo "python: $PY"
 
+echo "$(date '+%F %T') starting the learners; each logs to logs/timing_${SLURM_JOB_ID}_<learner>.log"
 for m in $METHODS; do
   (
-    uv run python -u timing.py run --methods "$m" --ns 500 1000 2000 4000 8000 16000 \
+    "$PY" -u timing.py run --methods "$m" --ns 500 1000 2000 4000 8000 16000 \
       --reps "$REPS" --timeout 3600 --mem-gb "$MEM_GB"
-    uv run python -u timing.py run --methods "$m" --ns 32000 64000 --quick \
+    "$PY" -u timing.py run --methods "$m" --ns 32000 64000 --quick \
       --reps "$REPS" --timeout 14400 --mem-gb "$MEM_GB"
   ) > "logs/timing_${SLURM_JOB_ID}_${m}.log" 2>&1 &
 done
 wait
-uv run python -u timing.py summarize
+echo "$(date '+%F %T') summarizing"
+"$PY" -u timing.py summarize

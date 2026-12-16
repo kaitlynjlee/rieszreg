@@ -37,7 +37,18 @@ export PYTHONUNBUFFERED=1
 
 cd "$HOME/rieszreg/examples/simulations"
 echo "claim 4, reps $REPS on $SLURM_CPUS_PER_TASK cores"
-echo "code: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ../../packages || echo ' with uncommitted changes')"
+# Startup steps print a timestamp first and time out, so a hang at startup
+# (both jobs of 2026-12-16 sat silent here until their time limits) fails
+# within minutes and the log says where.
+echo "$(date '+%F %T') checking code"
+CODE=$(timeout 60 git rev-parse --short HEAD || echo "unknown (git timed out)")
+timeout 60 git diff --quiet HEAD -- . ../../packages || CODE="$CODE (uncommitted changes, or git timed out)"
+echo "code: $CODE"
+echo "$(date '+%F %T') resolving python"
+PY=$(timeout 600 uv run python -c 'import sys; print(sys.executable)')
+echo "python: $PY"
 
-uv run python -u pilot.py run --blocks sl --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK"
-uv run python -u superlearner.py summarize
+echo "$(date '+%F %T') running"
+"$PY" -u pilot.py run --blocks sl --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK"
+echo "$(date '+%F %T') summarizing"
+"$PY" -u superlearner.py summarize
