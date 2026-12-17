@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Savio job for claim 4 (PLAN.md): the Riesz super learner against the plug-in
-# super learner, pilot.py's block "sl" (overlap_g1, ATE, n = 1000; the learners
-# are in superlearner.py). Output goes to $RIESZ_SIM_OUT/claim4.
+# super learner, pilot.py's blocks in BLOCKS (default "sl": overlap_g1, ATE,
+# n = 1000; also sl_att, sl_shift, sl_localshift; the learners are in
+# superlearner.py). Output goes to $RIESZ_SIM_OUT/claim4.
+#
+# Runs: job 43375424 (sl, reps 0-99, 24 min) and 43379654 (sl, reps 100-499,
+# 1 h 30 min), 2026-12-16. The other estimands, added 2026-12-17:
+#     mkdir -p logs && BLOCKS="sl_att sl_shift sl_localshift" REPS=0:100 sbatch savio_claim4.sh
 #
 # Cost: about 130 core-seconds per replicate on the laptop (outcome 48, plugin_sl
 # 18, riesz_sl 66), so the 100-replicate pilot is about 4 core-hours: about
@@ -29,6 +34,7 @@
 
 set -euo pipefail
 REPS=${REPS:-0:100}
+BLOCKS=${BLOCKS:-sl}
 
 export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
 export RIESZ_SIM_RUN=claim4
@@ -36,7 +42,7 @@ export UV_CACHE_DIR=${UV_CACHE_DIR:-/global/scratch/users/$USER/.uv-cache}
 export PYTHONUNBUFFERED=1
 
 cd "$HOME/rieszreg/examples/simulations"
-echo "claim 4, reps $REPS on $SLURM_CPUS_PER_TASK cores"
+echo "claim 4, blocks $BLOCKS, reps $REPS on $SLURM_CPUS_PER_TASK cores"
 # Startup steps print a timestamp first and time out, so a hang at startup
 # (both jobs of 2026-12-16 sat silent here until their time limits) fails
 # within minutes and the log says where.
@@ -49,6 +55,7 @@ PY=$(timeout 600 uv run python -c 'import sys; print(sys.executable)')
 echo "python: $PY"
 
 echo "$(date '+%F %T') running"
-"$PY" -u pilot.py run --blocks sl --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK"
+# shellcheck disable=SC2086  # BLOCKS is a word list
+"$PY" -u pilot.py run --blocks $BLOCKS --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK"
 echo "$(date '+%F %T') summarizing"
 "$PY" -u superlearner.py summarize

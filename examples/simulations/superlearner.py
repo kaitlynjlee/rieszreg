@@ -1,5 +1,18 @@
 """Claim 4 (PLAN.md): a Riesz super learner against a plug-in super learner.
 
+Blocks sl (ATE), sl_att (ATT), sl_shift (additive shift) and sl_localshift
+(LASE) in pilot.py. Below, the ATE; the other estimands change three things:
+
+  - the Riesz SL's weights minimize that estimand's squared Riesz loss,
+    computed from the package's own augmented rows (riesz_weights), so no
+    estimand-specific code;
+  - for the shift and LASE the plug-in side is the density ratio by
+    classification (pilot.fit_plugin_classif: observed (A, X) against (A +
+    delta, X)), with the same four classifier families, and the published
+    ForestRiesz, which needs a binary treatment, gives way to AugForestRiesz;
+  - the headline cap is clip05 (pilot.py's CAP), for the out-of-fold alpha-hat
+    and the member variants.
+
 Both estimate the ATE's Riesz representer alpha0(a, x) = a / pi(x) - (1 - a) /
 (1 - pi(x)) on pilot.py's datasets (block "sl": overlap_g1, n = 1000), and the
 one-step estimator and its summaries are pilot.py's, with the same outcome
@@ -54,12 +67,24 @@ import sys
 import warnings
 
 import numpy as np
+import pandas as pd
 
 import pilot as P
 
 RIESZ_LIB = ["rieszboost", "forestriesz", "krrr", "riesznet"]
 PLUGIN_LIB = ["xgb", "rf", "klr", "mlp"]
 EPS = 1e-6
+# The headline cap of each estimand (pilot.py's CAP for its block): the
+# out-of-fold alpha-hat that the Riesz SL's weights are fit on, and the cap of
+# the discrete SL and member variants.
+SL_CAP = {"ATE": "01", "ATT": "05", "SHIFT": "05", "LOCALSHIFT": "05"}
+
+
+def riesz_lib(estimand):
+    """The published ForestRiesz needs a binary treatment (it cannot fit a
+    shift), so the forest member of a continuous estimand is AugForestRiesz,
+    the package's forest on the augmented rows."""
+    return [("augforestriesz" if m == "forestriesz" and estimand in P.CONTINUOUS else m) for m in RIESZ_LIB]
 
 # Plug-in grids: the same hyperparameter and values as the matching Riesz
 # learner where there is one (forest leaf size, kernel length scale, net
@@ -117,13 +142,13 @@ def _median_distance(X):
     return float(np.median(d[np.triu_indices(len(Z), 1)]))
 
 
-def _make_plugin(name, train, covs, s):
+def _make_plugin(name, X, s):
     if name == "rf":
         from sklearn.ensemble import RandomForestClassifier
         return RandomForestClassifier(n_estimators=100, max_samples=0.45, max_features=None, min_samples_split=10,
                                       min_samples_leaf=s["min_samples_leaf"], n_jobs=1, random_state=P.SEED)
     if name == "klr":
-        return KernelLogistic(s["length_scale_mult"] * _median_distance(train[covs]), s["lam"])
+        return KernelLogistic(s["length_scale_mult"] * _median_distance(X), s["lam"])
     if name == "mlp":
         from sklearn.neural_network import MLPClassifier
         return MLPClassifier(hidden_layer_sizes=(64, 64), activation="relu", alpha=1e-3, batch_size=64,
@@ -137,36 +162,67 @@ def _log_loss(a, p):
     return float(-np.mean(a * np.log(p) + (1 - a) * np.log(1 - p)))
 
 
-def _plugin_member(name, train, folds, covs):
-    """Tune one propensity learner; return (pi-hat on the training rows out of
-    fold, final fit's predict_proba, chosen setting, every setting's CV score)."""
-    X, a = train[covs], train["A"].to_numpy()
-    oof = np.empty(len(a))
+def _plugin_data(estimand, df, covs):
+    """The plug-in's classification problem. Binary treatment: A on X (the
+    propensity). Shift and LASE: the density ratio by classification, as in
+    pilot.fit_plugin_classif: observed rows (A, X), labelled 1, against
+    shifted rows (A + delta, X), labelled 0; returns the unit of each row too,
+    so a unit's two rows share a fold."""
+    if estimand not in P.CONTINUOUS:
+        return df[covs].reset_index(drop=True), df["A"].to_numpy(), np.arange(len(df))
+    Z = df[["A"] + covs].reset_index(drop=True)
+    X = pd.concat([Z, Z.assign(A=Z["A"] + P.D.DELTA)], ignore_index=True)
+    return X, np.r_[np.ones(len(Z)), np.zeros(len(Z))], np.r_[np.arange(len(Z)), np.arange(len(Z))]
+
+
+def _plugin_cols(estimand, covs):
+    return covs if estimand not in P.CONTINUOUS else ["A"] + covs
+
+
+def _plugin_alpha(estimand, df, p):
+    """alpha-hat at df's rows from the classifier's p-hat: the propensity
+    plug-in for a binary treatment, (alpha(1, x), alpha(0, x)); for the shift
+    and LASE the odds (1 - p) / p estimate r(a, x) = p(a - delta | x) / p(a |
+    x), at df's observed (A, X)."""
+    if estimand not in P.CONTINUOUS:
+        return P._plugin_alpha(estimand, p)
+    r, a = (1 - p) / p, df["A"].to_numpy()
+    return r - 1.0 if estimand == "SHIFT" else (a < P.D.THRESHOLD + P.D.DELTA) * r - (a < P.D.THRESHOLD)
+
+
+def _plugin_member(name, X, y, folds):
+    """Tune one classifier of y on X; return (p-hat on the training rows out of
+    fold, final fit's p-hat function, chosen setting, every setting's CV score)."""
+    oof = np.empty(len(y))
     if name == "xgb":
-        _, best, scores, tuned = P._xgb_propensity(train, folds, covs)
+        import xgboost as xgb
+
+        def make(**kw):
+            return xgb.XGBClassifier(n_jobs=1, random_state=P.SEED, **kw)
+        _, best, scores, tuned = P._xgb_tuned(make, X, y, folds, P._neg_log_loss)
         for k in range(P.K):
             f, h = folds != k, folds == k
-            m_k, *_ = P._xgb_propensity(train[f], None, covs, tuned)
+            m_k, *_ = P._xgb_tuned(make, X[f], y[f], None, P._neg_log_loss, tuned)
             oof[h] = m_k.predict_proba(X[h])[:, 1]
-        final, *_ = P._xgb_propensity(train, None, covs, tuned)
-        return oof, lambda df: final.predict_proba(df[covs])[:, 1], {**best, "n_trees": tuned[1]}, scores
+        final, *_ = P._xgb_tuned(make, X, y, None, P._neg_log_loss, tuned)
+        return oof, lambda Z: final.predict_proba(Z)[:, 1], {**best, "n_trees": tuned[1]}, scores
     grid, held = PLUGIN_GRIDS[name], {}
 
     def fit_score(s, k):
         f, h = folds != k, folds == k
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            p = _make_plugin(name, train[f], covs, s).fit(X[f], a[f]).predict_proba(X[h])[:, 1]
+            p = _make_plugin(name, X[f], s).fit(X[f], y[f]).predict_proba(X[h])[:, 1]
         held[(grid.index(s), k)] = p
-        return -_log_loss(a[h], p), None
+        return -_log_loss(y[h], p), None
     best, scores, _ = P._tune(grid, fit_score)
     i = grid.index(best)
     for k in range(P.K):
         oof[folds == k] = held[(i, k)]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        final = _make_plugin(name, train, covs, best).fit(X, a)
-    return oof, lambda df: final.predict_proba(df[covs])[:, 1], best, scores
+        final = _make_plugin(name, X, best).fit(X, y)
+    return oof, lambda Z: final.predict_proba(Z)[:, 1], best, scores
 
 
 # ---------------------------------------------------------- the weights ---
@@ -181,14 +237,37 @@ def _simplex_min(fun, k):
     return w / w.sum()
 
 
-def riesz_weights(a, a1, a0):
-    """Convex weights minimizing the squared Riesz loss of the ATE.
-    a1, a0: (n, k) out-of-fold alpha-hat(1, x), alpha-hat(0, x) of k learners."""
-    obs = a[:, None] * a1 + (1 - a[:, None]) * a0
-    G, b = obs.T @ obs / len(a), (a1 - a0).mean(0)
+def riesz_weights(alpha, original, coef, n):
+    """Convex weights minimizing the squared Riesz loss of any estimand, on
+    the package's augmented rows (pilot._classif_aug_pools has the layout):
+        L(w) = (1/n) [sum over observed rows of alpha_w^2
+                      - 2 sum over all rows of c alpha_w],
+    with c = -potential_deriv_coef the functional's coefficients, so the
+    second sum is m(alpha_w) summed over units (for the ATE, alpha(1, x) -
+    alpha(0, x)). alpha: (rows, k) out-of-fold alpha-hat of k learners at the
+    augmented rows; original: observed-row mask; n: the number of units.
+    L is a quadratic in w; each learner's own loss is the diagonal."""
+    obs = alpha[original]
+    G, b = obs.T @ obs / n, coef @ alpha / n
     risk = np.diag(G) - 2 * b
     w = _simplex_min(lambda w: w @ G @ w - 2 * b @ w, len(b))
     return w, risk
+
+
+def _augmented(estimand, df, covs):
+    """df's augmented rows as a frame (A, covs), their observed-row mask and c."""
+    aug = P._estimand(estimand, covs).augment(df[["A"] + covs].to_numpy())
+    F = pd.DataFrame(aug.features, columns=["A"] + covs)
+    return F, aug.is_original > 0, -aug.potential_deriv_coef
+
+
+def _alpha_at(estimand, value, F):
+    """A predict() value at F's own (A, X): as it is for a continuous
+    treatment, A alpha(1, x) + (1 - A) alpha(0, x) for a binary one."""
+    if estimand in P.CONTINUOUS:
+        return value
+    a = F["A"].to_numpy()
+    return a * value[0] + (1 - a) * value[1]
 
 
 def plugin_weights(a, p):
@@ -205,67 +284,84 @@ def fit_sl(method, estimand, train, folds, covs, tuned=None):
     about each member: setting, CV scores, CV loss at its setting, weight,
     seconds."""
     import time
-    assert estimand == "ATE" and tuned is None
-    a = train["A"].to_numpy()
+    assert tuned is None
+    cap = SL_CAP[estimand]
+    c_cap = float("0." + cap)
+    cont = estimand in P.CONTINUOUS
     info, preds = {}, {}
     if method == "riesz_sl":
-        a1, a0 = [], []
-        for m in RIESZ_LIB:
+        lib = riesz_lib(estimand)
+        # Each fold's held-out units, augmented once and shared by every member.
+        aug = [_augmented(estimand, train[folds == k], covs) for k in range(P.K)]
+        cols = []
+        for m in lib:
             t0 = time.time()
             predict, best, scores, _ = P.fit_riesz(m, estimand, train, folds, covs)
-            o1, o0 = np.empty(len(a)), np.empty(len(a))
+            oof = []
             for k in range(P.K):
-                f, h = folds != k, folds == k
+                f = folds != k
                 pk, *_ = P.fit_riesz(m, estimand, train[f], folds[f], covs, tuned=best)
-                o1[h], o0[h] = pk(train[h])[f"{m}_clip01"]
-            a1.append(o1)
-            a0.append(o0)
+                oof.append(_alpha_at(estimand, pk(aug[k][0])[f"{m}_clip{cap}"], aug[k][0]))
+            cols.append(np.concatenate(oof))
             preds[m] = predict
             info[m] = {"best": best, "scores": scores, "seconds": time.time() - t0}
-        w, risk = riesz_weights(a, np.column_stack(a1), np.column_stack(a0))
+        w, risk = riesz_weights(np.column_stack(cols), np.concatenate([g[1] for g in aug]),
+                                np.concatenate([g[2] for g in aug]), len(train))
     else:
+        lib = PLUGIN_LIB
+        X, y, unit = _plugin_data(estimand, train, covs)
         cols = []
-        for m in PLUGIN_LIB:
+        for m in lib:
             t0 = time.time()
-            oof, predict, best, scores = _plugin_member(m, train, folds, covs)
+            oof, predict, best, scores = _plugin_member(m, X, y, folds[unit])
             cols.append(oof)
             preds[m] = predict
             info[m] = {"best": best, "scores": scores, "seconds": time.time() - t0}
-        w, risk = plugin_weights(a, np.column_stack(cols))
-    lib = list(info)
+        w, risk = plugin_weights(y, np.column_stack(cols))
     for j, m in enumerate(lib):
         info[m].update(weight=float(w[j]), cv_risk=float(risk[j]))
     discrete = lib[int(np.argmin(risk))]
+
+    def combine(members):
+        if cont:
+            return sum(w[j] * members[m] for j, m in enumerate(lib))
+        return tuple(sum(w[j] * members[m][i] for j, m in enumerate(lib)) for i in (0, 1))
 
     def predict(df):
         out = {}
         if method == "riesz_sl":
             members = {m: preds[m](df)[m] for m in lib}
-            sl = tuple(sum(w[j] * members[m][i] for j, m in enumerate(lib)) for i in (0, 1))
+            sl = combine(members)
             out["riesz_sl"] = sl
             for c in P.CLIPS:
                 out[f"riesz_sl_clip{str(c)[2:]}"] = P._clip_alpha(estimand, sl, c)
-            out["riesz_dsl_clip01"] = P._clip_alpha(estimand, members[discrete], 0.01)
+            out[f"riesz_dsl_clip{cap}"] = P._clip_alpha(estimand, members[discrete], c_cap)
             for m in lib:
-                out[f"rsl_{m}_clip01"] = P._clip_alpha(estimand, members[m], 0.01)
+                out[f"rsl_{m}_clip{cap}"] = P._clip_alpha(estimand, members[m], c_cap)
         else:
-            members = {m: preds[m](df) for m in lib}
+            Z = df[_plugin_cols(estimand, covs)]
+            members = {m: preds[m](Z) for m in lib}
             pi = sum(w[j] * members[m] for j, m in enumerate(lib))
-            out["plugin_sl"] = P._plugin_alpha(estimand, np.clip(pi, 1e-12, 1 - 1e-12))
+            out["plugin_sl"] = _plugin_alpha(estimand, df, np.clip(pi, 1e-12, 1 - 1e-12))
             for c in P.CLIPS:
-                out[f"plugin_sl_clip{str(c)[2:]}"] = P._plugin_alpha(estimand, np.clip(pi, c, 1 - c))
-            out["plugin_dsl_clip01"] = P._plugin_alpha(estimand, np.clip(members[discrete], 0.01, 0.99))
+                out[f"plugin_sl_clip{str(c)[2:]}"] = _plugin_alpha(estimand, df, np.clip(pi, c, 1 - c))
+            out[f"plugin_dsl_clip{cap}"] = _plugin_alpha(estimand, df, np.clip(members[discrete], c_cap, 1 - c_cap))
             for m in lib:
-                out[f"psl_{m}_clip01"] = P._plugin_alpha(estimand, np.clip(members[m], 0.01, 0.99))
+                out[f"psl_{m}_clip{cap}"] = _plugin_alpha(estimand, df, np.clip(members[m], c_cap, 1 - c_cap))
         return out
     return predict, {}, None, {"members": info, "discrete": discrete}
 
 
 # ----------------------------------------------------------- summary ---
 
-HEAD = ["riesz_sl_clip01", "plugin_sl_clip01", "riesz_dsl_clip01", "plugin_dsl_clip01",
-        *[f"rsl_{m}_clip01" for m in RIESZ_LIB], *[f"psl_{m}_clip01" for m in PLUGIN_LIB], "oracle"]
+SL_BLOCKS = ("sl", "sl_att", "sl_shift", "sl_localshift")
 MARGIN = 1.10
+
+
+def head(estimand, cap):
+    return [f"riesz_sl_clip{cap}", f"plugin_sl_clip{cap}", f"riesz_dsl_clip{cap}", f"plugin_dsl_clip{cap}",
+            *[f"rsl_{m}_clip{cap}" for m in riesz_lib(estimand)], *[f"psl_{m}_clip{cap}" for m in PLUGIN_LIB],
+            "oracle"]
 
 
 def rmse_ratio(psi, a, b, n_boot=2000, seed=0):
@@ -280,48 +376,55 @@ def rmse_ratio(psi, a, b, n_boot=2000, seed=0):
 
 
 def summarize():
-    import pandas as pd
-    _, recs, errs = P.load()
-    recs = [r for r in recs if r["block"] == "sl"]
-    errs = [r for r in errs if r["block"] == "sl"]
-    print(f"{len(recs)} sl task files, {len(errs)} errors")
-    for e in errs[:3]:
-        print(e["rep"], e["method"], e["error"].strip().splitlines()[-1])
-    psi = P.load_psi(recs)
-    if psi.empty:
-        return
-    psi = psi[psi.variant.isin(HEAD)]
-    t = P.psi_table(psi).droplevel(["dgp", "n"]).reindex([v for v in HEAD if v in set(psi.variant)])
-    t.insert(0, "reps", psi.groupby("variant").rep.nunique())
+    _, recs_all, errs_all = P.load()
     pd.set_option("display.width", 250, "display.max_columns", 20)
-    print("\n== psi-hat, overlap_g1, ATE, n = 1000")
-    print(t.iloc[:, :6].round(4).to_string())
-    if {"riesz_sl_clip01", "plugin_sl_clip01"} <= set(psi.variant):
-        r, lo, hi, n = rmse_ratio(psi, "riesz_sl_clip01", "plugin_sl_clip01")
-        verdict = "met" if hi < MARGIN else "not met"
-        print(f"\nRMSE ratio riesz_sl / plugin_sl = {r:.3f} [{lo:.3f}, {hi:.3f}] over {n} reps; "
-              f"non-inferiority at {MARGIN}: {verdict}")
-    print("\n== members: mean weight, share chosen by the discrete SL, mean CV loss")
-    rows = []
-    for r in recs:
-        if r["method"] in ("riesz_sl", "plugin_sl") and "error" not in r:
-            for m, i in r["members"].items():
-                rows.append({"sl": r["method"], "member": m, "weight": i["weight"], "discrete": r["discrete"] == m,
-                             "cv_risk": i["cv_risk"], "seconds": i["seconds"]})
-    print(pd.DataFrame(rows).groupby(["sl", "member"]).mean().round(3).to_string())
-    print("\n== edges: share of fits at the low / high end of each tuned hyperparameter")
-    out = []
-    for r in recs:
-        if r["method"] not in ("riesz_sl", "plugin_sl") or "error" in r:
+    for block in SL_BLOCKS:
+        recs = [r for r in recs_all if r["block"] == block]
+        errs = [r for r in errs_all if r["block"] == block]
+        if not recs and not errs:
             continue
-        for m, i in r["members"].items():
-            grid = P.GRIDS[m] if m in P.GRIDS else P.GRIDS["xgb"] if m == "xgb" else PLUGIN_GRIDS[m]
-            for hp, v in i["best"].items():
-                vals = sorted({s[hp] for s in grid if hp in s})
-                if vals:
-                    out.append({"member": m, "hp": hp, "low": v == vals[0], "high": v == vals[-1]})
-    if out:
-        print(pd.DataFrame(out).groupby(["member", "hp"]).mean().round(2).to_string())
+        b = P.BLOCKS[block]
+        estimand, cap = b["estimand"], P.CAP[block]
+        print(f"\n######## {block}: {estimand}, {', '.join(b['dgps'])}, n = {', '.join(map(str, b['ns']))}")
+        print(f"{len(recs)} task files, {len(errs)} errors")
+        for e in errs[:3]:
+            print(e["rep"], e["method"], e["error"].strip().splitlines()[-1])
+        psi = P.load_psi(recs)
+        if psi.empty:
+            continue
+        order = head(estimand, cap)
+        psi = psi[psi.variant.isin(order)]
+        t = P.psi_table(psi).droplevel(["dgp", "n"]).reindex([v for v in order if v in set(psi.variant)])
+        t.insert(0, "reps", psi.groupby("variant").rep.nunique())
+        print("\n== psi-hat")
+        print(t.iloc[:, :6].round(4).to_string())
+        a, c = f"riesz_sl_clip{cap}", f"plugin_sl_clip{cap}"
+        if {a, c} <= set(psi.variant):
+            r, lo, hi, n = rmse_ratio(psi, a, c)
+            verdict = "met" if hi < MARGIN else "not met"
+            print(f"\nRMSE ratio riesz_sl / plugin_sl = {r:.3f} [{lo:.3f}, {hi:.3f}] over {n} reps; "
+                  f"non-inferiority at {MARGIN}: {verdict}")
+        print("\n== members: mean weight, share chosen by the discrete SL, mean CV loss")
+        rows = []
+        for r in recs:
+            if r["method"] in ("riesz_sl", "plugin_sl") and "error" not in r:
+                for m, i in r["members"].items():
+                    rows.append({"sl": r["method"], "member": m, "weight": i["weight"],
+                                 "discrete": r["discrete"] == m, "cv_risk": i["cv_risk"], "seconds": i["seconds"]})
+        print(pd.DataFrame(rows).groupby(["sl", "member"]).mean().round(3).to_string())
+        print("\n== edges: share of fits at the low / high end of each tuned hyperparameter")
+        out = []
+        for r in recs:
+            if r["method"] not in ("riesz_sl", "plugin_sl") or "error" in r:
+                continue
+            for m, i in r["members"].items():
+                grid = P.GRIDS[m] if m in P.GRIDS else P.GRIDS["xgb"] if m == "xgb" else PLUGIN_GRIDS[m]
+                for hp, v in i["best"].items():
+                    vals = sorted({s[hp] for s in grid if hp in s})
+                    if vals:
+                        out.append({"member": m, "hp": hp, "low": v == vals[0], "high": v == vals[-1]})
+        if out:
+            print(pd.DataFrame(out).groupby(["member", "hp"]).mean().round(2).to_string())
 
 
 if __name__ == "__main__":

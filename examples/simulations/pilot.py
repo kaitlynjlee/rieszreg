@@ -175,6 +175,21 @@ BLOCKS = {
         estimand="ATE", ns=[1000],
         dgps=["overlap_g1"],
         methods=["riesz_sl", "plugin_sl"]),
+    # The same comparison for the other estimands (added 2026-12-17): the ATT
+    # on the ATE's datasets, the shift and LASE on shift_gauss's (one dataset
+    # per replicate for both).
+    "sl_att": dict(
+        estimand="ATT", ns=[1000],
+        dgps=["overlap_g1"],
+        methods=["riesz_sl", "plugin_sl"]),
+    "sl_shift": dict(
+        estimand="SHIFT", ns=[1000],
+        dgps=["shift_gauss"],
+        methods=["riesz_sl", "plugin_sl"]),
+    "sl_localshift": dict(
+        estimand="LOCALSHIFT", ns=[1000],
+        dgps=["shift_gauss"],
+        methods=["riesz_sl", "plugin_sl"]),
 }
 SL_METHODS = ("riesz_sl", "plugin_sl")
 # Estimands with a continuous exposure: alpha-hat is evaluated at the observed
@@ -893,7 +908,8 @@ RIESZ_ATE = ["rieszboost", "riesznet", "krrr", "riesztree", "augforestriesz", "f
 # classif_aug's alpha-hat is a ratio of probabilities with no clip of its
 # own, so it is capped the same way (CAPPED).
 CAPPED = (*RIESZ, "classif_aug")
-CAP = {"ate": "01", "tsm": "01", "tsm_align": "01", "att": "05", "shift": "05", "localshift": "05", "sl": "01"}
+CAP = {"ate": "01", "tsm": "01", "tsm_align": "01", "att": "05", "shift": "05", "localshift": "05", "sl": "01",
+       "sl_att": "05", "sl_shift": "05", "sl_localshift": "05"}
 
 
 def headline(m, block):
