@@ -35,6 +35,7 @@
 set -euo pipefail
 REPS=${REPS:-0:100}
 BLOCKS=${BLOCKS:-sl}
+EXTRA=${EXTRA:-}   # more pilot.py run arguments, e.g. "--methods riesz_sl --overwrite"
 
 export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
 export RIESZ_SIM_RUN=claim4
@@ -55,7 +56,7 @@ PY=$(timeout 600 uv run python -c 'import sys; print(sys.executable)')
 echo "python: $PY"
 
 echo "$(date '+%F %T') running"
-# shellcheck disable=SC2086  # BLOCKS is a word list
-"$PY" -u pilot.py run --blocks $BLOCKS --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK"
+# shellcheck disable=SC2086  # BLOCKS and EXTRA are word lists
+"$PY" -u pilot.py run --blocks $BLOCKS --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK" $EXTRA
 echo "$(date '+%F %T') summarizing"
 "$PY" -u superlearner.py summarize

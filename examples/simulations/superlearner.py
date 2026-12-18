@@ -330,14 +330,18 @@ def fit_sl(method, estimand, train, folds, covs, tuned=None):
     def predict(df):
         out = {}
         if method == "riesz_sl":
-            members = {m: preds[m](df)[m] for m in lib}
-            sl = combine(members)
-            out["riesz_sl"] = sl
+            # Each capped variant combines the members capped the same way, as
+            # the weights were fit on capped members (until 2026-12-17 it
+            # capped the combination of uncapped members, which let one
+            # member's drift pull it to the cap: 3 of 100 sl_shift reps).
+            members = {m: preds[m](df) for m in lib}
+            out["riesz_sl"] = combine({m: members[m][m] for m in lib})
             for c in P.CLIPS:
-                out[f"riesz_sl_clip{str(c)[2:]}"] = P._clip_alpha(estimand, sl, c)
-            out[f"riesz_dsl_clip{cap}"] = P._clip_alpha(estimand, members[discrete], c_cap)
+                v = f"clip{str(c)[2:]}"
+                out[f"riesz_sl_{v}"] = combine({m: members[m][f"{m}_{v}"] for m in lib})
+            out[f"riesz_dsl_clip{cap}"] = members[discrete][f"{discrete}_clip{cap}"]
             for m in lib:
-                out[f"rsl_{m}_clip{cap}"] = P._clip_alpha(estimand, members[m], c_cap)
+                out[f"rsl_{m}_clip{cap}"] = members[m][f"{m}_clip{cap}"]
         else:
             Z = df[_plugin_cols(estimand, covs)]
             members = {m: preds[m](Z) for m in lib}
@@ -418,7 +422,7 @@ def summarize():
             if r["method"] not in ("riesz_sl", "plugin_sl") or "error" in r:
                 continue
             for m, i in r["members"].items():
-                grid = P.GRIDS[m] if m in P.GRIDS else P.GRIDS["xgb"] if m == "xgb" else PLUGIN_GRIDS[m]
+                grid = P.grid_for(m, estimand) if m in P.GRIDS else P.GRIDS["xgb"] if m == "xgb" else PLUGIN_GRIDS[m]
                 for hp, v in i["best"].items():
                     vals = sorted({s[hp] for s in grid if hp in s})
                     if vals:

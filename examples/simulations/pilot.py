@@ -291,6 +291,20 @@ GRIDS = {
 }
 GRIDS["rieszboost_kl"] = GRIDS["rieszboost"]
 GRIDS["rieszboost_bsq"] = GRIDS["rieszboost"]
+# Grids moved for one estimand by the edge rule. Additive shift, rieszboost
+# (claim-4 pilot, sl_shift, 2026-12-17): learning rate 0.2, the top, in 64% of
+# fits with the risk still falling by 7 SE of one fit's CV risk, and lambda =
+# 1000, the top, in 58% with a fall of 1.1 SE. The learning rates shift up one
+# step (0.05, never better there, out; 0.8 in) and lambda gains 10000.
+# split_v3's shift block (done before) used GRIDS["rieszboost"].
+GRIDS_BY_ESTIMAND = {
+    ("rieszboost", "SHIFT"): _grid(max_depth=[1, 2, 3, 5, 7], reg_lambda=[0.0, 10.0, 100.0, 1000.0, 10000.0],
+                                   learning_rate=[0.2, 0.8]),
+}
+
+
+def grid_for(method, estimand):
+    return GRIDS_BY_ESTIMAND.get((method, estimand), GRIDS[method])
 
 
 # ------------------------------------------------------------- data ---
@@ -446,7 +460,7 @@ def fit_riesz(method, estimand, train, folds, covs, tuned=None):
         m = RIESZ[method](est, covs, part, **s).fit(part[cols])
         return float(m.score(train[folds == k][cols])), None
     if tuned is None:
-        best, scores, _ = _tune(GRIDS[method], fit_score)
+        best, scores, _ = _tune(grid_for(method, estimand), fit_score)
     else:
         best, scores = tuned, None
     m = RIESZ[method](est, covs, train, **best).fit(train[cols])
@@ -814,7 +828,7 @@ def run_task(block, dgp_name, n, rep, method, refit=False):
         rows = [{"variant": v, **r} for v, r in
                 _alpha_rows(predict(test), dgp_name, estimand, test, covs, alpha0, weak, pi).items()]
         rec = {"block": block, "dgp": dgp_name, "n": n, "rep": rep, "method": method, "rows": rows,
-               "best": best, "grid": None if method in SL_METHODS else GRIDS["xgb"] if method.startswith("plugin_") or method == "classif_aug" else GRIDS[method],
+               "best": best, "grid": None if method in SL_METHODS else GRIDS["xgb"] if method.startswith("plugin_") or method == "classif_aug" else grid_for(method, estimand),
                "scores": scores, "seconds": time.time() - t0}
         if not old and isinstance(tuned, tuple):  # an XGBoost plug-in or classif_aug: (setting, number of trees)
             rec["n_trees"] = tuned[1]

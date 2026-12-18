@@ -100,6 +100,7 @@ cd ~/Documents/research/rieszreg_sims/rieszreg && .venv/bin/python examples/simu
 **On Savio, 2026-12-16** (`results/timing`, copied 2026-12-17). savio3, one thread per learner, reps 0–2, median over reps.
 Job 43375425 ran the sweeps (n ≤ 16,000) for all six learners and started n = 32,000 and 64,000 before it was cancelled after 16 min.
 Job 43378112 (4 h 16 min) ran rieszboost, riesznet, forestriesz and krrr_rff at n = 128,000 to 1,024,000.
+A fill-in job (2026-12-17) finished riesznet and CG at 32,000 and 64,000, so every cell has 3 reps except the direct solver's (rep 0 only).
 
 Seconds per fit at the modal setting (peak GB in parentheses where over 2 GB):
 
@@ -108,14 +109,13 @@ Seconds per fit at the modal setting (peak GB in parentheses where over 2 GB):
 | 1,000 | 0.3 | 0.4 | 3.7 | 0.8 | 0.05 | 0.13 |
 | 4,000 | 0.5 | 2.3 | 9.1 | 1.0 | 0.8 | 6.7 |
 | 16,000 | 1.0 | 12.6 | 61 | 2.1 | 11.9 (4.1) | stopped |
-| 64,000 | 5.1 | 65 | — | 6.3 (2.3) | 207 (61.6) | |
+| 64,000 | 5.1 | 65 | 239 | 6.3 (2.3) | 185 (61.6) | |
 | 256,000 | 23 | 351 | 1,097 | 24 (8.5) | | |
 | 1,024,000 | 139 | 1,834 | 2,103 | 98 (33.6) | | |
 
 - **Every learner reaches a million rows on one core**: kernel ridge by RFF in 1.6 min, rieszboost 2.3 min, forestriesz 31 min, riesznet 35 min. All but RFF stay under 3 GB.
 - **The exact kernel solvers hit the wall.** Direct ran to 8,000 only (rep 0; 51 s per fit, 362 s per sweep, 7.7× per doubling). CG reached 64,000 at 62 GB, about 4× per doubling, so 128,000 would need about 250 GB.
 - **RFF costs nothing in α̂ RMSE**: 0.722 against CG's 0.718 at 16,000, and 0.721 at every n.
-- **Gaps.** riesznet has one rep at 32,000 and none at 64,000, and CG two reps at 32,000 and one at 64,000, because job 43375425 was cancelled. Both are cosmetic on a log–log plot. A fill-in job is about 20 min: `METHODS="riesznet krrr_cg" NS_SWEEP="" NS_QUICK="32000 64000" sbatch savio_timing.sh` (existing records are kept).
 - **The RMSE column is not an accuracy comparison across learners.** Every fit uses one fixed modal setting from n = 1,000 tuning. Kernel ridge flattens at 0.72 for the exact solvers too, and rieszboost at 0.58 (depth 1), while riesznet keeps falling to 0.24. A tuned learner at large n would do better. Claim 2 reports RMSE only to compare RFF with exact.
 - **Tuning cost** (sweep over the pilot grid, n = 16,000): rieszboost 75 s (40 settings), forestriesz 94 s (7), riesznet 129 s (8), CG 108 s (7), RFF 16 s (7).
 
@@ -251,6 +251,31 @@ On Savio, `savio_claim4.sh` runs it on one 32-core node: `REPS=0:100` for the pi
 - shift_gauss because both plug-in and Riesz learners covered there in split_v3 (plug-in classifier 0.92, riesznet 0.94). On shift_hetero and shift_bimodal the plug-in itself undercovers (0.67, 0.81).
 - Smoke test (2 reps per block, laptop): 0 errors; about 80 s per Riesz SL task and up to 85 s per plug-in SL task (kernel logistic on the 2n stacked rows).
 - Run: `BLOCKS="sl_att sl_shift sl_localshift" REPS=0:100 sbatch --time=4:00:00 savio_claim4.sh`, about 1.5–2 h on one node; then extend to 500 with `REPS=100:500` and `--time=10:00:00`.
+
+**Pilot, other estimands (Savio, 2026-12-17; `results/claim4`, 100 reps each, 0 errors).** ψ̂ RMSE, Riesz SL / plug-in SL, clip05:
+
+| estimand | Riesz SL | plug-in SL | best Riesz member | best plug-in member | ratio [95%] | coverage R / P |
+|---|---|---|---|---|---|---|
+| ATT (overlap_g1) | 0.100 | 0.093 | forestriesz 0.101 | rf 0.091 | 1.074 [1.009, 1.135] | 0.93 / 0.95 |
+| ASE (shift_gauss) | 0.048 (0.043 fixed) | 0.036 | krrr 0.039 | klr 0.038 | 1.341 [1.073, 1.630]; 1.21 fixed | 0.91 / 0.96 |
+| LASE (shift_gauss) | 0.043 | 0.047 | rieszboost 0.043 | rf 0.045 | 0.913 [0.834, 1.006] | 0.98 / 0.97 |
+
+- **Bug found and fixed.** The Riesz SL capped the combination of *uncapped* members, while its weights were fit on capped members. One member's drift (|α̂| up to 566) then pulled the SL to the cap in 3 ASE reps and 5 ATT reps. Now each capped variant combines the members capped the same way. ψ̂ is unchanged in every ATE (500) and LASE (100) rep; ATT and ASE need their riesz_sl tasks rerun.
+- **Grid moved (edge rule).** On the ASE, rieszboost chose learning rate 0.2 (the top) in 64% of fits with the risk still falling by 7 SE, and λ = 1000 (the top) in 58% with a fall of 1.1 SE. `GRIDS_BY_ESTIMAND` now gives it learning rates {0.2, 0.8} and λ up to 10,000 for the shift only. A 10-rep probe up to λ = 10⁶ found a plateau: 10,000 within 0.2 SE of the best, 10⁵ worse, 10⁶ 4 SE worse; 0.2 and 0.8 tie. Every other edge in the three blocks is a plateau (≤ 0.45 SE) or a hard limit.
+- **The ASE result is real, not only the bug.** The kernel logistic plug-in estimates α₀ better than every Riesz learner on shift_gauss (test α̂ RMSE 0.149 against krrr's 0.197). With Gaussian noise of constant scale, log r(a, x) is linear in a and m(x), so a smooth logistic classifier is close to the true model. The claim needs that condition, or a second shift DGP where the plug-in is misspecified.
+- **ATT.** Riesz SL about 7% worse, resolved (interval excludes 1), and the interval straddles 1.10. The Riesz SL is more biased (0.032 against 0.023), as on the ATE.
+- **LASE.** Riesz SL about 9% better, not yet resolved.
+- **Cost on Savio**, core-hours per 100 reps: ATT 11, ASE 20, LASE 20 (kernel logistic on the 2n stacked rows is 60% of the shifts' cost).
+
+**Runs.** Rerun the ATT and ASE Riesz SLs at reps 0–99 (about 10 core-hours, 20 min), and extend all three to 500 reps (about 210 core-hours, about 7 h); the two can run at once:
+
+```bash
+mkdir -p logs && BLOCKS="sl_att sl_shift" REPS=0:100 EXTRA="--methods riesz_sl --overwrite" sbatch --time=1:00:00 savio_claim4.sh
+```
+
+```bash
+mkdir -p logs && BLOCKS="sl_att sl_shift sl_localshift" REPS=100:500 sbatch --time=10:00:00 savio_claim4.sh
+```
 
 **Main display (mockup).** A small table, rows = Riesz SL, plug-in SL, each library's best single learner, oracle α₀; columns = bias, SD, RMSE, coverage, CI width, plus each SL's mean weights.
 
