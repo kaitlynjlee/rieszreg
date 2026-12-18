@@ -273,16 +273,18 @@ Smoke test on shift_skew (2 reps per block): 0 errors.
 
 **Runs.** (1) ATT: rerun the Riesz SL at reps 0–99 (cap fix), then extend to 500. (2) ASE and LASE on shift_skew: 100-rep pilot (about 40 core-hours, 1.5 h), then 500.
 
+Each split over 4 nodes (`--array`, tasks sharded by name; about 10% imbalance between shards), about 25 min each; the ATT rerun is small enough for one node:
+
 ```bash
-mkdir -p logs && BLOCKS="sl_att" REPS=0:100 EXTRA="--methods riesz_sl --overwrite" sbatch --time=1:00:00 savio_claim4.sh
+mkdir -p logs && BLOCKS="sl_att" REPS=0:100 EXTRA="--methods riesz_sl --overwrite" sbatch --time=0:45:00 savio_claim4.sh
 ```
 
 ```bash
-mkdir -p logs && BLOCKS="sl_att" REPS=100:500 sbatch --time=4:00:00 savio_claim4.sh
+mkdir -p logs && BLOCKS="sl_att" REPS=100:500 sbatch --array=0-3 --time=1:00:00 savio_claim4.sh
 ```
 
 ```bash
-mkdir -p logs && BLOCKS="sl_shift sl_localshift" REPS=0:100 sbatch --time=4:00:00 savio_claim4.sh
+mkdir -p logs && BLOCKS="sl_shift sl_localshift" REPS=0:100 sbatch --array=0-3 --time=1:00:00 savio_claim4.sh
 ```
 
 **Main display (mockup).** A small table, rows = Riesz SL, plug-in SL, each library's best single learner, oracle α₀; columns = bias, SD, RMSE, coverage, CI width, plus each SL's mean weights.

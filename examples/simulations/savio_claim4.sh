@@ -19,6 +19,12 @@
 #     RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=claim4 uv run python superlearner.py summarize
 #     mkdir -p logs && REPS=100:500 sbatch savio_claim4.sh
 #
+# Several nodes: submit as an array, e.g. sbatch --array=0-3; each array task
+# runs a fixed quarter of the tasks (pilot.py --shard, by task name, so the
+# split is the same on every submission) and the summary is left to the end:
+#     RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=claim4 uv run python superlearner.py summarize
+# The condo runs at most as many at once as it has free nodes.
+#
 # Account and setup as in savio_final.sh (pull first; check the compiled
 # riesztree after any pull that touches packages/).
 #
@@ -36,6 +42,10 @@ set -euo pipefail
 REPS=${REPS:-0:100}
 BLOCKS=${BLOCKS:-sl}
 EXTRA=${EXTRA:-}   # more pilot.py run arguments, e.g. "--methods riesz_sl --overwrite"
+SHARD=""
+if [ -n "${SLURM_ARRAY_TASK_ID:-}" ]; then
+  SHARD="--shard $SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT"
+fi
 
 export RIESZ_SIM_OUT=${RIESZ_SIM_OUT:-/global/scratch/users/$USER/rieszreg_sim}
 export RIESZ_SIM_RUN=claim4
@@ -43,7 +53,7 @@ export UV_CACHE_DIR=${UV_CACHE_DIR:-/global/scratch/users/$USER/.uv-cache}
 export PYTHONUNBUFFERED=1
 
 cd "$HOME/rieszreg/examples/simulations"
-echo "claim 4, blocks $BLOCKS, reps $REPS on $SLURM_CPUS_PER_TASK cores"
+echo "claim 4, blocks $BLOCKS, reps $REPS ${SHARD:+($SHARD) }on $SLURM_CPUS_PER_TASK cores"
 # Startup steps print a timestamp first and time out, so a hang at startup
 # (both jobs of 2026-12-16 sat silent here until their time limits) fails
 # within minutes and the log says where.
@@ -56,7 +66,9 @@ PY=$(timeout 600 uv run python -c 'import sys; print(sys.executable)')
 echo "python: $PY"
 
 echo "$(date '+%F %T') running"
-# shellcheck disable=SC2086  # BLOCKS and EXTRA are word lists
-"$PY" -u pilot.py run --blocks $BLOCKS --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK" $EXTRA
-echo "$(date '+%F %T') summarizing"
-"$PY" -u superlearner.py summarize
+# shellcheck disable=SC2086  # BLOCKS, SHARD and EXTRA are word lists
+"$PY" -u pilot.py run --blocks $BLOCKS --reps "$REPS" --jobs "$SLURM_CPUS_PER_TASK" $SHARD $EXTRA
+if [ -z "$SHARD" ]; then
+  echo "$(date '+%F %T') summarizing"
+  "$PY" -u superlearner.py summarize
+fi
