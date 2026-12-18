@@ -25,6 +25,16 @@
 #     RIESZ_SIM_OUT=/global/scratch/users/$USER/rieszreg_sim RIESZ_SIM_RUN=claim4 uv run python superlearner.py summarize
 # The condo runs at most as many at once as it has free nodes.
 #
+# Outcome super learner (2026-12-18): task "outcome_sl" in all four blocks.
+# It needs pymars (mars-earth, from GitHub, in the docs group), so after the
+# pull, sync on the login node before submitting (compute nodes may have no
+# network):
+#     export UV_CACHE_DIR=/global/scratch/users/$USER/.uv-cache   # the job's cache
+#     uv sync --all-packages --all-groups && uv run python -c "import pymars"
+# Then one array run fills in outcome_sl for reps 0-499 of every block and
+# extends sl_shift and sl_localshift to 500 (finished tasks are skipped):
+#     mkdir -p logs && BLOCKS="sl sl_att sl_shift sl_localshift" REPS=0:500 sbatch --array=0-3 --time=3:00:00 savio_claim4.sh
+#
 # Account and setup as in savio_final.sh (pull first; check the compiled
 # riesztree after any pull that touches packages/).
 #

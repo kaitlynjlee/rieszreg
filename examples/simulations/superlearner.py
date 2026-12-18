@@ -54,7 +54,13 @@ combined with those weights. Variants written to the task's .npz:
   plugin_sl, plugin_sl_clip01, plugin_sl_clip05 pi_w with pi clipped to [c, 1 - c]
   plugin_dsl_clip01, psl_<learner>_clip01       as for riesz_sl
 
-Usage (through pilot.py, which runs the outcome task too):
+Outcome models (2026-12-18). Every alpha-hat above is scored twice on the
+same replicates: with pilot.py's tuned XGBoost outcome model, shared with
+claims 1-3, and with an outcome super learner (fit_outcome_sl: elastic net,
+MARS, XGBoost, MLP, convex weights by CV squared error), task "outcome_sl",
+variants "<variant>+osl". The second is what a practitioner would fit.
+
+Usage (through pilot.py, which runs the outcome tasks too):
   python pilot.py run --blocks sl --reps 0:2 --jobs 3
   python superlearner.py summarize
 """
@@ -270,6 +276,127 @@ def _alpha_at(estimand, value, F):
     return a * value[0] + (1 - a) * value[1]
 
 
+# ------------------------------------------------- the outcome super learner ---
+# Added 2026-12-18 at the user's request: what a practitioner would fit for
+# mu(a, x), so that both super learners' alpha-hat are also scored with it
+# (pilot.load_psi's "+osl" variants). One learner per family of the
+# supervised-learning skill, all on (A, X):
+#   linear   elastic net on (A, X, A X): the interactions let the effect vary
+#            linearly in x (for a binary A, a separate linear fit per arm);
+#            tuned over penalty and mixing weight;
+#   splines  MARS (pymars), fixed: interaction degree 3, since a tau(X) holds
+#            a X1 X2, with earth's pruning by GCV;
+#   trees    the tuned XGBoost of every block (pilot.fit_outcome's grid);
+#   nets     MLP (64, 64), relu, inputs and outcome standardized, tuned over
+#            weight decay.
+# Weights: the convex combination of the out-of-fold predictions with the
+# smallest CV squared error.
+OUTCOME_LIB = ["enet", "mars", "xgb", "mlp"]
+OUTCOME_GRIDS = {
+    "enet": P._grid(alpha=[float(10 ** e) for e in np.arange(-4, 0.01, 1 / 3).round(3)], l1_ratio=[0.1, 0.5, 1.0]),
+    # {1e-4, ..., 10} first: 10, the top, won in both smoke fits; a probe on
+    # four datasets found the minimum at 10 with 30 worse and >= 100 a constant.
+    "mlp": P._grid(alpha=[0.3, 1.0, 3.0, 10.0, 30.0, 100.0]),
+}
+
+
+def _with_interactions(Z):
+    Z = np.asarray(Z, dtype=float)
+    return np.hstack([Z, Z[:, :1] * Z[:, 1:]])
+
+
+def _make_outcome(name, s):
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.linear_model import ElasticNet
+    from sklearn.neural_network import MLPRegressor
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import FunctionTransformer, StandardScaler
+    if name == "enet":
+        return make_pipeline(FunctionTransformer(_with_interactions), StandardScaler(),
+                             ElasticNet(max_iter=20_000, tol=1e-6, **s))
+    if name == "mars":
+        from pymars import EarthRegressor
+        return EarthRegressor(max_degree=3)
+    if name == "mlp":
+        net = MLPRegressor(hidden_layer_sizes=(64, 64), learning_rate_init=1e-3, max_iter=500,
+                           random_state=P.SEED, **s)
+        return TransformedTargetRegressor(make_pipeline(StandardScaler(), net), transformer=StandardScaler())
+    raise ValueError(name)
+
+
+def _outcome_member(name, X, y, folds, xgb_tuned=None):
+    """Tune one regression of y on X (arrays); return (out-of-fold mu-hat at
+    the chosen setting, final fit's predict, chosen setting, CV scores).
+    xgb_tuned: XGBoost's (setting, number of trees) from the block's own
+    outcome task, tuned on the same data, folds and grid, so not tuned again."""
+    oof = np.empty(len(y))
+    if name == "xgb":
+        import xgboost as xgb
+
+        def make(**kw):
+            return xgb.XGBRegressor(n_jobs=1, random_state=P.SEED, **kw)
+
+        def neg_mse(yh, m, Xh):
+            return -float(np.mean((yh - m.predict(Xh)) ** 2))
+        final, best, scores, tuned = P._xgb_tuned(make, X, y, folds, neg_mse, xgb_tuned, grid="xgb_outcome")
+        for k in range(P.K):
+            f, h = folds != k, folds == k
+            m_k, *_ = P._xgb_tuned(make, X[f], y[f], None, neg_mse, tuned, grid="xgb_outcome")
+            oof[h] = m_k.predict(X[h])
+        return oof, final.predict, {**best, "n_trees": tuned[1]}, scores
+    if name in OUTCOME_GRIDS:
+        grid, held = OUTCOME_GRIDS[name], {}
+
+        def fit_score(s, k):
+            f, h = folds != k, folds == k
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                p = _make_outcome(name, s).fit(X[f], y[f]).predict(X[h])
+            held[(grid.index(s), k)] = p
+            return -float(np.mean((y[h] - p) ** 2)), None
+        best, scores, _ = P._tune(grid, fit_score)
+        i = grid.index(best)
+        for k in range(P.K):
+            oof[folds == k] = held[(i, k)]
+    else:  # fixed setting (MARS)
+        best, scores = {}, None
+        for k in range(P.K):
+            f, h = folds != k, folds == k
+            oof[h] = _make_outcome(name, best).fit(X[f], y[f]).predict(X[h])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        final = _make_outcome(name, best).fit(X, y)
+    return oof, final.predict, best, scores
+
+
+def fit_outcome_sl(estimand, train, folds, covs, xgb_tuned=None):
+    """The outcome super learner on the training sample. Returns (predict(df)
+    -> (mu-hat(A, X), m(mu-hat)(X)) as pilot.fit_outcome, record fields)."""
+    import time
+    cols = ["A"] + covs
+    X, y = train[cols].to_numpy(dtype=float), train["Y"].to_numpy(dtype=float)
+    oof, fits, members = [], [], {}
+    for name in OUTCOME_LIB:
+        t0 = time.time()
+        o, f, best, scores = _outcome_member(name, X, y, folds, xgb_tuned)
+        oof.append(o)
+        fits.append(f)
+        members[name] = {"best": best, "scores": scores, "cv_mse": float(np.mean((y - o) ** 2)),
+                         "seconds": time.time() - t0}
+    oof = np.column_stack(oof)
+    w = _simplex_min(lambda w: np.mean((y - oof @ w) ** 2), len(fits))
+    for name, wk in zip(OUTCOME_LIB, w):
+        members[name]["weight"] = float(wk)
+
+    def f_sl(Z):
+        Z = np.asarray(Z, dtype=float)
+        return sum(wk * f(Z) for wk, f in zip(w, fits))
+
+    def predict(df):
+        return P.outcome_functional(estimand, f_sl, df[cols])
+    return predict, {"best": None, "members": members, "cv_mse": float(np.mean((y - oof @ w) ** 2))}
+
+
 def plugin_weights(a, p):
     """Convex weights minimizing the log loss of sum_k w_k p_k; p: (n, k)."""
     risk = np.array([_log_loss(a, p[:, j]) for j in range(p.shape[1])])
@@ -397,18 +524,43 @@ def summarize():
         psi = P.load_psi(recs)
         if psi.empty:
             continue
-        order = head(estimand, cap)
-        psi = psi[psi.variant.isin(order)]
-        t = P.psi_table(psi).droplevel(["dgp", "n"]).reindex([v for v in order if v in set(psi.variant)])
-        t.insert(0, "reps", psi.groupby("variant").rep.nunique())
-        print("\n== psi-hat")
-        print(t.iloc[:, :6].round(4).to_string())
-        a, c = f"riesz_sl_clip{cap}", f"plugin_sl_clip{cap}"
-        if {a, c} <= set(psi.variant):
-            r, lo, hi, n = rmse_ratio(psi, a, c)
-            verdict = "met" if hi < MARGIN else "not met"
-            print(f"\nRMSE ratio riesz_sl / plugin_sl = {r:.3f} [{lo:.3f}, {hi:.3f}] over {n} reps; "
-                  f"non-inferiority at {MARGIN}: {verdict}")
+        # Each alpha-hat with the XGBoost outcome model, then (suffix "+osl",
+        # 2026-12-18) with the outcome super learner, on the same replicates.
+        for label, sfx in (("XGBoost outcome model", ""), ("outcome super learner", "+osl")):
+            order = [v + sfx for v in head(estimand, cap)]
+            ps = psi[psi.variant.isin(order)]
+            if ps.empty:
+                continue
+            t = P.psi_table(ps).droplevel(["dgp", "n"]).reindex([v for v in order if v in set(ps.variant)])
+            t.insert(0, "reps", ps.groupby("variant").rep.nunique())
+            print(f"\n== psi-hat, {label}")
+            print(t.iloc[:, :6].round(4).to_string())
+            a, c = f"riesz_sl_clip{cap}{sfx}", f"plugin_sl_clip{cap}{sfx}"
+            if {a, c} <= set(ps.variant):
+                r, lo, hi, n = rmse_ratio(ps, a, c)
+                verdict = "met" if hi < MARGIN else "not met"
+                print(f"\nRMSE ratio riesz_sl / plugin_sl ({label}) = {r:.3f} [{lo:.3f}, {hi:.3f}] over {n} reps; "
+                      f"non-inferiority at {MARGIN}: {verdict}")
+        osl = [r for r in recs if r["method"] == "outcome_sl" and "error" not in r]
+        if osl:
+            xgb_rmse = {r["rep"]: r["rmse_mu"] for r in recs if r["method"] == "outcome" and "error" not in r}
+            paired = [(r["rmse_mu"], xgb_rmse[r["rep"]]) for r in osl if r["rep"] in xgb_rmse]
+            print(f"\n== outcome super learner ({len(osl)} reps): mu-hat RMSE on the estimation sample "
+                  f"{np.mean([x for x, _ in paired]):.3f} against XGBoost's {np.mean([y for _, y in paired]):.3f}")
+            rows = [{"member": m, "weight": i["weight"], "cv_mse": i["cv_mse"], "seconds": i["seconds"]}
+                    for r in osl for m, i in r["members"].items()]
+            print(pd.DataFrame(rows).groupby("member").mean().reindex(OUTCOME_LIB).round(3).to_string())
+            out = []
+            for r in osl:
+                for m, i in r["members"].items():
+                    grid = P.GRIDS["xgb_outcome"] if m == "xgb" else OUTCOME_GRIDS.get(m)
+                    for hp, v in (i["best"] or {}).items():
+                        vals = sorted({s[hp] for s in grid if hp in s}) if grid else []
+                        if vals:
+                            out.append({"member": m, "hp": hp, "low": v == vals[0], "high": v == vals[-1]})
+            if out:
+                print("edges (share of fits at the low / high end):")
+                print(pd.DataFrame(out).groupby(["member", "hp"]).mean().round(2).to_string())
         print("\n== members: mean weight, share chosen by the discrete SL, mean CV loss")
         rows = []
         for r in recs:

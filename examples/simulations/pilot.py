@@ -174,7 +174,7 @@ BLOCKS = {
     "sl": dict(
         estimand="ATE", ns=[1000],
         dgps=["overlap_g1"],
-        methods=["riesz_sl", "plugin_sl"]),
+        methods=["riesz_sl", "plugin_sl", "outcome_sl"]),
     # The same comparison for the other estimands (added 2026-12-17): the ATT
     # on the ATE's datasets, the shift and LASE on shift_skew's (one dataset
     # per replicate for both). The shifts first ran on shift_gauss (100-rep
@@ -186,17 +186,22 @@ BLOCKS = {
     "sl_att": dict(
         estimand="ATT", ns=[1000],
         dgps=["overlap_g1"],
-        methods=["riesz_sl", "plugin_sl"]),
+        methods=["riesz_sl", "plugin_sl", "outcome_sl"]),
     "sl_shift": dict(
         estimand="SHIFT", ns=[1000],
         dgps=["shift_skew"],
-        methods=["riesz_sl", "plugin_sl"]),
+        methods=["riesz_sl", "plugin_sl", "outcome_sl"]),
     "sl_localshift": dict(
         estimand="LOCALSHIFT", ns=[1000],
         dgps=["shift_skew"],
-        methods=["riesz_sl", "plugin_sl"]),
+        methods=["riesz_sl", "plugin_sl", "outcome_sl"]),
 }
 SL_METHODS = ("riesz_sl", "plugin_sl")
+# Outcome models: "outcome" (tuned XGBoost, every block) and "outcome_sl" (the
+# claim-4 outcome super learner, added 2026-12-18 at the user's request). A
+# block lists "outcome_sl" among its methods to get it; load_psi then scores
+# each super learner's alpha-hat with both, the second as variant "<v>+osl".
+OUTCOME_METHODS = ("outcome", "outcome_sl")
 # Estimands with a continuous exposure: alpha-hat is evaluated at the observed
 # (A, X), not as the pair (alpha-hat(1, x), alpha-hat(0, x)).
 CONTINUOUS = ("SHIFT", "LOCALSHIFT")
@@ -714,18 +719,22 @@ def fit_outcome(estimand, train, folds, covs, tuned=None):
                                         grid="xgb_outcome")
 
     def predict(df):
-        Z = df[cols]
-        mu = m.predict(Z)
-        if estimand == "ATE":
-            return mu, m.predict(Z.assign(A=1.0)) - m.predict(Z.assign(A=0.0))
-        if estimand == "TSM":
-            return mu, m.predict(Z.assign(A=1.0))
-        if estimand == "ATT":
-            return mu, Z["A"].to_numpy() * (m.predict(Z.assign(A=1.0)) - m.predict(Z.assign(A=0.0)))
-        if estimand == "LOCALSHIFT":
-            return mu, (Z["A"].to_numpy() < D.THRESHOLD) * (m.predict(Z.assign(A=Z["A"] + D.DELTA)) - mu)
-        return mu, m.predict(Z.assign(A=Z["A"] + D.DELTA)) - mu
+        return outcome_functional(estimand, m.predict, df[cols])
     return predict, best, scores, tuned
+
+
+def outcome_functional(estimand, f, Z):
+    """(mu-hat(A, X), m(mu-hat)(X)) at Z's rows for an outcome model f(Z)."""
+    mu = f(Z)
+    if estimand == "ATE":
+        return mu, f(Z.assign(A=1.0)) - f(Z.assign(A=0.0))
+    if estimand == "TSM":
+        return mu, f(Z.assign(A=1.0))
+    if estimand == "ATT":
+        return mu, Z["A"].to_numpy() * (f(Z.assign(A=1.0)) - f(Z.assign(A=0.0)))
+    if estimand == "LOCALSHIFT":
+        return mu, (Z["A"].to_numpy() < D.THRESHOLD) * (f(Z.assign(A=Z["A"] + D.DELTA)) - mu)
+    return mu, f(Z.assign(A=Z["A"] + D.DELTA)) - mu
 
 
 # ------------------------------------------------------------- tasks ---
@@ -743,7 +752,7 @@ def _done(task):
     path = task_path(*task)
     if not path.exists():
         return False
-    if task[4] == "outcome":
+    if task[4] in OUTCOME_METHODS:
         npz = path.with_suffix(".npz")
         if not npz.exists():
             return False
@@ -759,12 +768,18 @@ def _mkdir(path):
     return path
 
 
-def _outcome_task(estimand, dgp_name, train, folds, est, covs):
+def _outcome_task(estimand, dgp_name, train, folds, est, covs, method="outcome", xgb_tuned=None):
     """Tune and fit mu-hat on the training sample; store on the estimation
     sample what the one-step estimator and the oracle need: mu-hat, m(mu-hat)
-    and the truth. Returns (record fields, arrays)."""
+    and the truth. method "outcome" is the tuned XGBoost every block uses;
+    "outcome_sl" is the outcome super learner of the claim-4 blocks
+    (superlearner.fit_outcome_sl). Returns (record fields, arrays)."""
     g = D.DGPS[dgp_name]
-    predict, best, scores, tuned = fit_outcome(estimand, train, folds, covs)
+    if method == "outcome_sl":
+        from superlearner import fit_outcome_sl
+        predict, info = fit_outcome_sl(estimand, train, folds, covs, xgb_tuned)
+    else:
+        predict, best, scores, tuned = fit_outcome(estimand, train, folds, covs)
     mu, m_mu = predict(est)
     X, a = est[covs].to_numpy(), est["A"].to_numpy()
     mu0, m0 = D._mu(a, X), D.m_mu0(estimand, a, X)
@@ -772,8 +787,11 @@ def _outcome_task(estimand, dgp_name, train, folds, est, covs):
               "mu0": mu0, "m_mu0": m0, "w": D.denominator(estimand, a),
               "sigma": np.array(g.sigma), "outcome_version": np.array(D.OUTCOME_VERSION)}
     fields = {"rows": [], "rmse_mu": float(np.sqrt(np.mean((mu - mu0) ** 2))),
-              "rmse_m_mu": float(np.sqrt(np.mean((m_mu - m0) ** 2))), "best": best, "n_trees": tuned[1],
-              "grid": GRIDS["xgb_outcome"], "scores": scores}
+              "rmse_m_mu": float(np.sqrt(np.mean((m_mu - m0) ** 2)))}
+    if method == "outcome_sl":
+        fields.update(info)
+    else:
+        fields.update(best=best, n_trees=tuned[1], grid=GRIDS["xgb_outcome"], scores=scores)
     return fields, arrays
 
 
@@ -808,8 +826,13 @@ def run_task(block, dgp_name, n, rep, method, refit=False):
         train, folds, _ = sample_data(dgp_name, n, rep)
         est = est_data(dgp_name, n, rep)
         covs = D.DGPS[dgp_name].covariates
-        if method == "outcome":
-            fields, arrays = _outcome_task(estimand, dgp_name, train, folds, est, covs)
+        if method in OUTCOME_METHODS:
+            # The outcome super learner reuses the XGBoost setting that the
+            # block's own outcome task chose on the same data, folds and grid.
+            xp = task_path(block, dgp_name, n, rep, "outcome")
+            xr = json.loads(xp.read_text()) if method == "outcome_sl" and xp.exists() else {}
+            xgb_tuned = (xr["best"], xr["n_trees"]) if "n_trees" in xr else None
+            fields, arrays = _outcome_task(estimand, dgp_name, train, folds, est, covs, method, xgb_tuned)
             np.savez(_mkdir(path).with_suffix(".npz"), **arrays)
             rec = {"block": block, "dgp": dgp_name, "n": n, "rep": rep, "method": method, **fields,
                    "design": "split", "seconds": time.time() - t0}
@@ -854,7 +877,7 @@ def run_task(block, dgp_name, n, rep, method, refit=False):
 
 
 # Rough relative cost, so the slowest tasks start first.
-COST = {"riesz_sl": 40, "plugin_sl": 10, "classif_aug": 3, "riesznet": 10, "rieszboost": 6, "rieszboost_kl": 6, "rieszboost_bsq": 6, "augforestriesz": 3, "forestriesz": 3, "krrr": 3, "outcome": 2}
+COST = {"riesz_sl": 40, "plugin_sl": 10, "outcome_sl": 12, "classif_aug": 3, "riesznet": 10, "rieszboost": 6, "rieszboost_kl": 6, "rieszboost_bsq": 6, "augforestriesz": 3, "forestriesz": 3, "krrr": 3, "outcome": 2}
 
 
 def cmd_run(args):
@@ -1022,10 +1045,11 @@ def load_psi(recs):
                 replicate; shrink = s * B and resid = mean[r e]."""
     keys = ("block", "dgp", "n", "rep")
     outcomes = {tuple(r[k] for k in keys): r for r in recs if r["method"] == "outcome" and "error" not in r}
-    arrays = {}
+    osl = {tuple(r[k] for k in keys) for r in recs if r["method"] == "outcome_sl" and "error" not in r}
+    arrays, arrays_osl = {}, {}
 
-    def one_step(key, variant, alpha):
-        o = arrays[key]
+    def one_step(key, variant, alpha, o=None):
+        o = arrays[key] if o is None else o
         psi0 = D.true_psi(key[1], BLOCKS[key[0]]["estimand"])
         w = o["w"] if "w" in o else np.ones(len(o["y"]))
         wbar = w.mean()
@@ -1058,6 +1082,14 @@ def load_psi(recs):
         if r["method"] == "outcome":
             rows.append(one_step(key, "oracle", arrays[key]["alpha0"]))
             continue
+        if r["method"] == "outcome_sl":
+            continue
+        # The super learners' alpha-hat is scored with the outcome super
+        # learner's mu-hat too, as "<variant>+osl" (and alpha0 as "oracle+osl").
+        with_osl = r["method"] in SL_METHODS and key in osl
+        if with_osl and key not in arrays_osl:
+            arrays_osl[key] = dict(np.load(task_path(*key, "outcome_sl").with_suffix(".npz")))
+            rows.append(one_step(key, "oracle+osl", arrays_osl[key]["alpha0"], arrays_osl[key]))
         a = dict(np.load(task_path(*key, r["method"]).with_suffix(".npz")))
         m = r["method"]
         if m in RIESZ and f"{m}_clip01" not in a:
@@ -1067,6 +1099,8 @@ def load_psi(recs):
             cap = {c: _alpha_cap(BLOCKS[key[0]]["estimand"], c) for c in CLIPS}
             a.update({f"{m}_clip{str(c)[2:]}": np.clip(a[m], -cap[c], cap[c]) for c in CLIPS})
         rows.extend(one_step(key, v, alpha) for v, alpha in a.items())
+        if with_osl:
+            rows.extend(one_step(key, f"{v}+osl", alpha, arrays_osl[key]) for v, alpha in a.items())
     return pd.DataFrame(rows)
 
 

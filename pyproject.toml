@@ -17,6 +17,7 @@ members = [
 [tool.uv.sources]
 rieszreg = { workspace = true }
 riesztree = { workspace = true }
+mars-earth = { git = "https://github.com/alejandroschuler/mars" }
 
 [dependency-groups]
 docs = [
@@ -26,4 +27,5 @@ docs = [
     "xgboost>=2.0",
     "jax>=0.4",
     "torch>=2.0",
+    "mars-earth",
 ]

@@ -287,7 +287,35 @@ mkdir -p logs && BLOCKS="sl_att" REPS=100:500 sbatch --array=0-3 --time=1:00:00 
 mkdir -p logs && BLOCKS="sl_shift sl_localshift" REPS=0:100 sbatch --array=0-3 --time=1:00:00 savio_claim4.sh
 ```
 
-**Main display (mockup).** A small table, rows = Riesz SL, plug-in SL, each library's best single learner, oracle α₀; columns = bias, SD, RMSE, coverage, CI width, plus each SL's mean weights.
+**Results, 2026-12-18 (code 82d9534; `results/claim4`, 0 errors).** ATT at 500 reps (Riesz SL rerun with the cap fix); ASE and LASE on shift_skew at 100 reps. ψ̂ RMSE at clip05:
+
+| estimand | reps | Riesz SL | plug-in SL | best Riesz member | best plug-in member | oracle | ratio [95%] | coverage R / P |
+|---|---|---|---|---|---|---|---|---|
+| ATT (overlap_g1) | 500 | 0.104 | 0.100 | forestriesz 0.104 | rf 0.098 | 0.103 | 1.041 [1.012, 1.069] | 0.936 / 0.952 |
+| ASE (shift_skew) | 100 | 0.032 | 0.037 | rieszboost 0.033 | rf 0.037 | 0.033 | 0.883 [0.813, 0.958] | 0.98 / 0.98 |
+| LASE (shift_skew) | 100 | 0.054 | 0.053 | krrr 0.055 | klr 0.051 | 0.055 | 1.017 [0.902, 1.134] | 0.92 / 0.93 |
+
+- **ATT.** Non-inferiority at 1.10 is met; the Riesz SL is 4% worse, and the interval excludes 1. As on the ATE, the gap is bias: 0.026 against 0.015, and the variances are about equal. Coverage 0.936 against 0.952 (MCSE 0.011). The 100-rep pilot's 1.074 was partly the cap bug and partly noise. Weights: Riesz SL forestriesz 0.60, rieszboost 0.18, riesznet 0.18, krrr 0.04; plug-in SL as on the ATE (same propensity fits).
+- **ASE on shift_skew.** The Riesz SL is 12% better, resolved (interval below 1), and as good as the oracle α₀. Every Riesz member alone beats every plug-in member except augforestriesz (0.037, bias −0.018). Weights: riesznet 0.55, krrr 0.20, rieszboost 0.20, augforestriesz 0.05; plug-in XGBoost 0.39, kernel logistic 0.31, MLP 0.30, rf 0.01. Both SLs cover 0.98 (MCSE 0.014, so not yet distinguishable from 0.95).
+- **LASE on shift_skew.** Not resolved: ratio 1.02, interval 0.90–1.13. Coverage 0.92 against 0.93; the Riesz SL's SE/empSE is 0.92 against the plug-in's 0.99. That is the same pattern as the single Riesz learners in split_v3 (0.88–0.91 coverage, SE/empSE 0.84–0.88), a little better. Weights: rieszboost 0.50 (best CV risk in every rep), riesznet 0.26, augforestriesz 0.24, krrr 0.00. krrr gets no weight: its smooth fit does badly on the LASE's step at a = t (CV risk −0.23 against rieszboost's −0.34). Yet alone it has the lowest ψ̂ RMSE of the Riesz members. The Riesz loss and the ψ̂ error need not rank learners the same.
+- **Edges (plateau test, SE of one fit's CV risk at α₀ or the true classifier).** Every edge chosen in ≥ 10% of fits is a hard limit or a plateau (≤ 0.96 SE): rieszboost λ = 10,000 on the ASE (52% of fits, 0.96 SE), λ = 1000 on the LASE (34%, 0.27 SE) and ATT (14%, 0.09 SE), depth 1 (hard limit; on the ASE depth 2 is 4 SE worse). The learning rate has two values, so both are edges. On the ASE each wins about half the fits, and the mean difference over all fits is 0.1 SE, a tie. No grid moves.
+- **Sizing (delta-method SE of the ratio).** The LASE is the binding contrast. At 500 reps, the upper bound is 1.07 if the ratio holds, and non-inferiority is met as long as the true ratio is at most about 1.05. The pilot interval reaches 1.13, so "not met" is still possible, and it should be reported if so. The ASE is already met; 500 reps brings its coverage MCSE to 0.006. **Recommended: extend both shift blocks to 500** (about 160 core-hours). This is now part of the outcome-super-learner run below.
+
+**Outcome super learner (user, 2026-12-18; for the main text).** Every block so far used one tuned XGBoost for μ̂, shared with claims 1–3. The Riesz SL's bias is the product remainder mean[(α̂ − α₀)(μ₀ − μ̂)]: with μ₀ in place of μ̂ every α̂ has bias about −0.003, and the XGBoost-only plug-in is off by −0.156 on the ATE. A practitioner would fit μ with a super learner too, so the user wants that in the main text: a demonstration of the full pipeline.
+- **Library** (`superlearner.fit_outcome_sl`), one learner per family, all on (A, X): elastic net on (A, X, A·X), tuned over penalty and mixing weight; MARS (pymars, now in the docs dependency group), fixed at interaction degree 3 because a·τ(X) holds a·X1·X2; the tuned XGBoost; MLP (64, 64), tuned over weight decay. Weights: convex, by CV squared error, on the same 5 folds.
+- **MLP grid moved** before any run: decay 10, the top of {1e-4, …, 10}, won in both smoke fits. A probe on four datasets found the minimum at 10, with 30 worse and ≥ 100 a constant fit, so the grid is now {0.3, …, 100}.
+- **Pairing.** Task `outcome_sl` in all four blocks. `load_psi` scores every α̂ of both SLs with both μ̂ on the same replicates: suffix `+osl`, and `oracle+osl`. The summary prints both tables and both ratios. XGBoost's setting is reused from the block's own outcome task (same data, folds and grid; identical μ̂ in the smoke test), which cuts a task from 80 s to 18 s on the laptop.
+- **Smoke test** (reps 0–1, all four blocks, laptop): 0 errors. μ̂ RMSE 0.82 against XGBoost's 0.89 on overlap_g1, and 1.04 against 1.17 on shift_skew. Weights about half MARS, half XGBoost; the elastic net and the MLP get 0, with CV MSE 2.5 and 2.4 against 1.85 (noise variance included).
+- **Expectation.** A smaller μ̂ error shrinks both SLs' bias, and with it the gap between them. Coverage should move toward 0.95, but the SE shortfall (SE/empSE 0.95, the oracle's too) may remain. The XGBoost-outcome results stay as the appendix comparison under a weaker outcome model.
+- **Run** (after pull; sync on the login node first, see `savio_claim4.sh`). One array job fills in `outcome_sl` for reps 0–499 of every block and extends the two shift blocks to 500. About 190 core-hours, 1.5–2 h on 4 nodes:
+
+```bash
+mkdir -p logs && BLOCKS="sl sl_att sl_shift sl_localshift" REPS=0:500 sbatch --array=0-3 --time=3:00:00 savio_claim4.sh
+```
+
+- **Note on the results folder.** `~/Documents` is synced by iCloud. It had evicted 1,771 of the ATE result files (each read re-downloads them: the summary took over 10 min, now 10 s) and made conflict copies (`rep000_riesz_sl 2.json`, byte-identical to the originals). The loader reads every `*.json`, so these copies would count reps twice. The ATE numbers above did not change, so earlier summaries were not affected. The folder was set aside as `results/claim4_icloud_dups` and `results/claim4` re-extracted from the tarball.
+
+**Main display (mockup).** From the outcome-super-learner (`+osl`) results (user, 2026-12-18); the XGBoost-outcome version goes to the appendix. One block of rows per estimand (ATE, ATT, ASE, LASE): Riesz SL, plug-in SL, each library's best single learner, oracle α₀; columns = bias, SD, RMSE, coverage, CI width, plus each SL's mean weights.
 
 > *Caption: The Riesz super learner matches the plug-in super learner built from the same learner families (RMSE ratio 1.01 [0.99, 1.03], 500 replicates), and puts most weight on forestriesz.*
 
