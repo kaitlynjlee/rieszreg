@@ -267,14 +267,22 @@ On Savio, `savio_claim4.sh` runs it on one 32-core node: `REPS=0:100` for the pi
 - **LASE.** Riesz SL about 9% better, not yet resolved.
 - **Cost on Savio**, core-hours per 100 reps: ATT 11, ASE 20, LASE 20 (kernel logistic on the 2n stacked rows is 60% of the shifts' cost).
 
-**Runs.** Rerun the ATT and ASE Riesz SLs at reps 0–99 (about 10 core-hours, 20 min), and extend all three to 500 reps (about 210 core-hours, about 7 h); the two can run at once:
+**Shift DGP switched to shift_skew (user, 2026-12-17).** On shift_gauss the kernel logistic plug-in is close to the true model (log r linear in a and m(x)), which is why it won there. shift_skew's gamma noise has a lower edge: r = 0 (α₀ = −1, log r = −∞) for 15.7% of units, which no smooth log-odds fit can produce. The shift_gauss pilot stays in `results/claim4`, and the summary reads only each block's current DGP.
+split_v3 on shift_skew (100 reps, clip05): ASE coverage 0.93 for the XGBoost density-ratio plug-in and 0.96–0.97 for krrr, rieszboost and riesznet (ψ̂ RMSE 0.043 against 0.034). On the LASE, plug-in 0.93; the Riesz learners 0.88–0.91 with SE/empSE 0.84–0.88, as on shift_gauss. In the shift_gauss SL pilot the LASE Riesz SL covered 0.98, so the SL may fix it.
+Smoke test on shift_skew (2 reps per block): 0 errors.
+
+**Runs.** (1) ATT: rerun the Riesz SL at reps 0–99 (cap fix), then extend to 500. (2) ASE and LASE on shift_skew: 100-rep pilot (about 40 core-hours, 1.5 h), then 500.
 
 ```bash
-mkdir -p logs && BLOCKS="sl_att sl_shift" REPS=0:100 EXTRA="--methods riesz_sl --overwrite" sbatch --time=1:00:00 savio_claim4.sh
+mkdir -p logs && BLOCKS="sl_att" REPS=0:100 EXTRA="--methods riesz_sl --overwrite" sbatch --time=1:00:00 savio_claim4.sh
 ```
 
 ```bash
-mkdir -p logs && BLOCKS="sl_att sl_shift sl_localshift" REPS=100:500 sbatch --time=10:00:00 savio_claim4.sh
+mkdir -p logs && BLOCKS="sl_att" REPS=100:500 sbatch --time=4:00:00 savio_claim4.sh
+```
+
+```bash
+mkdir -p logs && BLOCKS="sl_shift sl_localshift" REPS=0:100 sbatch --time=4:00:00 savio_claim4.sh
 ```
 
 **Main display (mockup).** A small table, rows = Riesz SL, plug-in SL, each library's best single learner, oracle α₀; columns = bias, SD, RMSE, coverage, CI width, plus each SL's mean weights.

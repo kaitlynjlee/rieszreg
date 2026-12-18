@@ -176,19 +176,24 @@ BLOCKS = {
         dgps=["overlap_g1"],
         methods=["riesz_sl", "plugin_sl"]),
     # The same comparison for the other estimands (added 2026-12-17): the ATT
-    # on the ATE's datasets, the shift and LASE on shift_gauss's (one dataset
-    # per replicate for both).
+    # on the ATE's datasets, the shift and LASE on shift_skew's (one dataset
+    # per replicate for both). The shifts first ran on shift_gauss (100-rep
+    # pilot, results/claim4), where the log density ratio is linear in a and
+    # m(x), so the kernel logistic plug-in is close to the true model; the
+    # user chose shift_skew instead on 2026-12-17: its gamma noise has a lower
+    # edge, so r = 0 (alpha0 = -1, log r = -inf) for 16% of units, which no
+    # smooth log-odds fit can produce.
     "sl_att": dict(
         estimand="ATT", ns=[1000],
         dgps=["overlap_g1"],
         methods=["riesz_sl", "plugin_sl"]),
     "sl_shift": dict(
         estimand="SHIFT", ns=[1000],
-        dgps=["shift_gauss"],
+        dgps=["shift_skew"],
         methods=["riesz_sl", "plugin_sl"]),
     "sl_localshift": dict(
         estimand="LOCALSHIFT", ns=[1000],
-        dgps=["shift_gauss"],
+        dgps=["shift_skew"],
         methods=["riesz_sl", "plugin_sl"]),
 }
 SL_METHODS = ("riesz_sl", "plugin_sl")

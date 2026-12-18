@@ -383,11 +383,12 @@ def summarize():
     _, recs_all, errs_all = P.load()
     pd.set_option("display.width", 250, "display.max_columns", 20)
     for block in SL_BLOCKS:
-        recs = [r for r in recs_all if r["block"] == block]
-        errs = [r for r in errs_all if r["block"] == block]
+        b = P.BLOCKS[block]
+        # The block's current DGPs only (sl_shift's shift_gauss pilot stays on disk).
+        recs = [r for r in recs_all if r["block"] == block and r["dgp"] in b["dgps"]]
+        errs = [r for r in errs_all if r["block"] == block and r["dgp"] in b["dgps"]]
         if not recs and not errs:
             continue
-        b = P.BLOCKS[block]
         estimand, cap = b["estimand"], P.CAP[block]
         print(f"\n######## {block}: {estimand}, {', '.join(b['dgps'])}, n = {', '.join(map(str, b['ns']))}")
         print(f"{len(recs)} task files, {len(errs)} errors")
